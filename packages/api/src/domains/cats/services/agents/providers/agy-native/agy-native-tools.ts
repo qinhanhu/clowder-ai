@@ -19,7 +19,15 @@ function names(key: string): readonly string[] {
 export const AGY_NATIVE_TOOLS = names('components');
 export const AGY_NATIVE_READ_TOOLS = names('readOnlyComponents');
 export const AGY_NATIVE_MCP_TOOLS = names('mcpResourceTools');
+const fileToolAliases = new Map(Object.entries(vocabulary.fileToolAliases as Record<string, string>));
+
+/** Current wire names share the existing component permissions and agent identity. */
+export function agyNativeComponentName(toolName: string): string {
+  return fileToolAliases.get(toolName) ?? toolName;
+}
+
 export const AGY_NATIVE_PROTOCOL_TOOLS = new Set([
+  ...fileToolAliases.keys(),
   ...names('fileWriters'),
   ...names('commands'),
   ...names('unsupportedEffects'),

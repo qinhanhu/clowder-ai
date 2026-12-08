@@ -4,7 +4,7 @@ import type { AgentMessage, MessageMetadata } from '../../../types.js';
 import type { AgyStreamJsonTurn } from '../agy-stream-json-parser.js';
 import { asRecord } from './agy-native-stream-validation.js';
 import { agyNativeToolIdentity, agyNativeToolResultContent } from './agy-native-tool-result.js';
-import { AGY_NATIVE_MCP_TOOLS, AGY_NATIVE_TOOLS } from './agy-native-tools.js';
+import { AGY_NATIVE_MCP_TOOLS, AGY_NATIVE_TOOLS, agyNativeComponentName } from './agy-native-tools.js';
 import type { AgyNativeObservedTurn } from './run/agy-native-stream.js';
 
 export { type AgyNativeObservedTurn, observeAgyNativeTurn, readAgyNativeTurn } from './run/agy-native-stream.js';
@@ -169,7 +169,7 @@ export function projectAgyNativeTurn(
       },
     });
   }
-  const tools = new Set(declaredNativeTools);
+  const tools = new Set(declaredNativeTools.map(agyNativeComponentName));
   if (turn.unconfirmedStepIndices?.length) {
     messages.push({
       type: 'system_info',
@@ -187,7 +187,7 @@ export function projectAgyNativeTurn(
       },
     });
   }
-  const unexpectedTool = turn.toolCalls.find((call) => !tools.has(call.toolName));
+  const unexpectedTool = turn.toolCalls.find((call) => !tools.has(agyNativeComponentName(call.toolName)));
   if (turn.finalText) {
     messages.push({ type: 'text', catId, content: turn.finalText, metadata, timestamp: Date.now() });
   }

@@ -120,6 +120,46 @@ describe('F325 native stream boundary', () => {
     assert.ok(messages.some((message) => message.type === 'text'));
   });
 
+  test('qualifies current AGY file names under their existing component permissions', async () => {
+    const fileTools = ['read_file', 'write_file', 'edit_file'];
+    async function* stream() {
+      yield { ...init, init: { ...init.init, tools: fileTools } };
+      for (const [index, name] of fileTools.entries()) {
+        yield {
+          event: 'step_update',
+          step_update: {
+            conversation_id: 'session-1',
+            step_index: index + 1,
+            state: 'DONE',
+            step_type: 'tool',
+            tool_name: name,
+            tool_info: { parameters: { Path: '/tmp/f325-sandbox/note.txt' }, output: 'fixture' },
+          },
+        };
+      }
+      yield { event: 'result', result: { conversation_id: 'session-1', status: 'SUCCESS', response: 'done' } };
+    }
+    const observed = await readAgyNativeTurn(stream(), expected);
+    const messages = projectAgyNativeTurn('gemini38', { provider: 'google' }, observed, false, [
+      'view_file',
+      'write_to_file',
+      'replace_file_content',
+    ]);
+    assert.equal(messages.at(-1).type, 'done');
+    assert.equal(messages.at(-1).errorCode, undefined);
+    assert.equal(messages.find((message) => message.type === 'text')?.content, 'done');
+    assert.deepEqual(
+      messages.filter((message) => message.type === 'tool_use').map((message) => message.toolName),
+      fileTools,
+    );
+
+    const readOnly = projectAgyNativeTurn('gemini38', { provider: 'google' }, observed, false, ['view_file']);
+    assert.equal(
+      readOnly.find((message) => message.type === 'error')?.error,
+      'AGY emitted undeclared native tool write_file',
+    );
+  });
+
   test('retains failed MCP results while delivering the provider response', () => {
     for (const state of ['ERROR', 'DONE']) {
       const lines = [

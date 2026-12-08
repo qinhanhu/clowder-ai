@@ -13,6 +13,7 @@ import { nativeSecretDenial } from './native-secret-policy.mjs';
 const vocabulary = JSON.parse(
   readFileSync(new URL('../assets/agy-native-tool-vocabulary.json', import.meta.url), 'utf8'),
 );
+const FILE_TOOL_ALIASES = new Map(Object.entries(vocabulary.fileToolAliases));
 const FILE_WRITERS = new Set(vocabulary.fileWriters);
 const COMMANDS = new Set(vocabulary.commands);
 const DELEGATED_TOOLS = new Set(vocabulary.delegatedTools);
@@ -102,6 +103,8 @@ export function decideAgyNativeHookPayload(payload, options = {}) {
   const { name, args } = payload.toolCall;
   if (typeof name !== 'string' || !args || typeof args !== 'object' || Array.isArray(args))
     return deny('invalid AGY tool arguments');
+  const fileComponent = FILE_TOOL_ALIASES.get(name);
+  const component = fileComponent ?? name;
   const pinDirectory = COMMANDS.has(name) && options.workspaceRoot !== undefined;
   // A terminal may have changed cwd after launch; model-supplied Cwd is not
   // evidence of its current execution coordinate. This carrier has no binding.
@@ -125,18 +128,20 @@ export function decideAgyNativeHookPayload(payload, options = {}) {
   const secretInput = secretTool === name ? args : args.Arguments;
   const secretDenial = nativeSecretDenial({ tool_name: secretTool, tool_input: secretInput, cwd });
   if (secretDenial) return deny(secretDenial);
-  if (options.readOnly && !READERS.has(name)) return deny('read-only invocation');
+  if (options.readOnly && !READERS.has(component)) return deny('read-only invocation');
   const isControl = (path, directory, profileHome) =>
     controlPath(path, directory, profileHome) || (options.toolHome && controlPath(path, directory, options.toolHome));
 
   let toolName;
   let toolInput;
   let overwrite;
-  if (FILE_WRITERS.has(name)) {
-    const target = args.TargetFile ?? args.NotebookPath;
+  if (FILE_WRITERS.has(component)) {
+    // generate by onesec-code-guardian skill
+    const target = fileComponent ? args.Path : (args.TargetFile ?? args.NotebookPath);
     if (typeof target !== 'string' || !target) return deny('missing file target');
+    if (fileComponent && !isAbsolute(target)) return deny('file target must be absolute');
     if (isControl(target, cwd, options.profileHome)) return deny('AGY executable control-plane write');
-    toolName = name === 'write_to_file' ? 'Write' : 'Edit';
+    toolName = component === 'write_to_file' ? 'Write' : 'Edit';
     toolInput = { file_path: target };
   } else if (COMMANDS.has(name)) {
     const quote = (value) => `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -166,7 +171,9 @@ export function decideAgyNativeHookPayload(payload, options = {}) {
   } else {
     // Browser, MCP and model-native interactions retain their canonical
     // provider/callback authority. They do not become shell or file commands.
-    return DELEGATED_TOOLS.has(name) ? { decision: 'allow' } : deny(`unknown or unqualified native operation: ${name}`);
+    return DELEGATED_TOOLS.has(component)
+      ? { decision: 'allow' }
+      : deny(`unknown or unqualified native operation: ${name}`);
   }
   const projected = { tool_name: toolName, tool_input: toolInput, cwd };
   const verdict = decideNativeHookPayload(projected, options);

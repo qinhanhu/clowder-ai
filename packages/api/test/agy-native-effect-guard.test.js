@@ -77,15 +77,34 @@ test('AGY effect decisions are the shared decisions for ordinary work and protec
     const native = decideAgyNativeHookPayload(payload('run_command', { CommandLine: command, Cwd: cwd }), options);
     assert.equal(native.decision, shared.decision, command);
   }
-  for (const name of ['write_to_file', 'replace_file_content', 'multi_replace_file_content']) {
+  for (const [name, pathKey] of [
+    ['write_to_file', 'TargetFile'],
+    ['replace_file_content', 'TargetFile'],
+    ['multi_replace_file_content', 'TargetFile'],
+    ['write_file', 'Path'],
+    ['edit_file', 'Path'],
+  ]) {
     for (const file of ['/tmp/project/package.json', '/tmp/project/.env', '/tmp/cat-cafe-runtime/server.ts']) {
       const shared = decideNativeHookPayload({ tool_name: 'Write', tool_input: { file_path: file }, cwd }, options);
       assert.equal(
-        decideAgyNativeHookPayload(payload(name, { TargetFile: file }), options).decision,
+        decideAgyNativeHookPayload(payload(name, { [pathKey]: file }), options).decision,
         shared.decision,
-        file,
+        `${name} ${file}`,
       );
     }
+  }
+});
+
+test('current AGY writers require their own target and protect executable customization', () => {
+  for (const name of ['write_file', 'edit_file']) {
+    assert.match(
+      decideAgyNativeHookPayload(payload(name, { TargetFile: 'note.txt' }), options).reason,
+      /missing file target/,
+    );
+    const relativeCall = payload(name, { Path: 'note.txt' });
+    assert.match(decideAgyNativeHookPayload(relativeCall, options).reason, /file target must be absolute/);
+    const protectedCall = payload(name, { Path: join(cwd, '.agents/hooks.json') });
+    assert.match(decideAgyNativeHookPayload(protectedCall, options).reason, /executable control-plane write/);
   }
 });
 
@@ -108,14 +127,23 @@ test('AGY executable customization aliases are protected while ordinary source i
 });
 
 test('read-only invocations keep existing native and MCP restrictions', () => {
-  for (const name of ['write_to_file', 'run_command', 'call_mcp_tool', 'invoke_subagent']) {
-    assert.equal(decideAgyNativeHookPayload(payload(name, {}), { ...options, readOnly: true }).decision, 'deny');
+  for (const name of ['write_to_file', 'write_file', 'edit_file', 'run_command', 'call_mcp_tool', 'invoke_subagent']) {
+    assert.match(
+      decideAgyNativeHookPayload(payload(name, {}), { ...options, readOnly: true }).reason,
+      /read-only invocation/,
+    );
   }
-  assert.equal(
-    decideAgyNativeHookPayload(payload('view_file', { AbsolutePath: '/tmp/source.ts' }), { ...options, readOnly: true })
-      .decision,
-    'allow',
-  );
+  for (const [name, pathKey] of [
+    ['view_file', 'AbsolutePath'],
+    ['read_file', 'Path'],
+  ]) {
+    assert.equal(
+      decideAgyNativeHookPayload(payload(name, { [pathKey]: '/tmp/source.ts' }), { ...options, readOnly: true })
+        .decision,
+      'allow',
+      name,
+    );
+  }
 });
 
 test('the official CLI settings and mounted skill view are host control data, including symlink targets', () => {
