@@ -310,6 +310,27 @@ it('holds quick-start model values in an existing projection without issuing a c
   }
 });
 
+it('switches the settings navigation and general controls between English and Chinese', async () => {
+  const { dom, w } = await boot();
+  try {
+    w.eval("go('system')");
+    await w.__settled();
+    for (const [lang, heading, label, accounts] of [
+      ['en', 'System settings', 'Interface language', 'Accounts and sign-in'],
+      ['zh-Hans', '系统配置', '界面语言', '账户与登录'],
+    ]) {
+      w.eval(`CHANGES.sysPick({target:{dataset:{k:'lang'},value:${JSON.stringify(lang)}}})`);
+      await w.__settled();
+      expect(w.eval('VM.system().v.lang')).toBe(lang);
+      expect(w.eval("tc('system.language')")).toBe(label);
+      expect(w.eval("tc('env.title')")).toBe(heading);
+      expect(w.eval("tc('accounts.title')")).toBe(accounts);
+    }
+  } finally {
+    dom.window.close();
+  }
+});
+
 it('tracks push draft edits through the state read by its view without writing server configuration', async () => {
   const { dom, w, get, post, action } = await boot();
   const original = get.getMockImplementation()!;

@@ -122,6 +122,8 @@
     "reload": "Read again",
     "pinRail": "Pin to rail",
     "unpinRail": "Unpin from the rail",
+    "pinRailNamed": "Pin {0} to the rail",
+    "unpinRailNamed": "Unpin {0} from the rail",
     "pinNamed": "Pin {0}",
     "unpinNamed": "Unpin {0}",
     "closeNamed": "Close {0}",

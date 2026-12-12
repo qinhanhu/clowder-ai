@@ -67,6 +67,7 @@
     }
   },
   "rules": {
+    "title": "Collaboration rules",
     "edit": {
       "text": "{0} does not exist. Fix its path or delete this rule from ⋯.",
       "title": "Edit {0}",
@@ -115,6 +116,7 @@
     }
   },
   "accounts": {
+    "title": "Accounts and sign-in",
     "quotaFailure": {
       "renewal_required": "Renewal required",
       "signin_required": "Sign in required",
@@ -422,6 +424,7 @@
     "avatar": "Avatar"
   },
   "profiles": {
+    "title": "Capability profiles",
     "segment": {
       "copy": {
         "text": "{0} lines · {1} characters"
@@ -444,6 +447,7 @@
     }
   },
   "env": {
+    "title": "System settings",
     "form": {
       "title": "Edit environment variable",
       "ok": "Write to .env"
@@ -546,6 +550,84 @@
     }
   },
   "system": {
+    "langZhHans": "Chinese (Simplified)",
+    "upToDate": "Version {0} is up to date",
+    "general": "General",
+    "generalHelp": "The activity log and sending preferences apply to all conversations. You can override them in a conversation. Change colors, fonts and text size in Theme.",
+    "language": "Interface language",
+    "theme": "Theme",
+    "adjust": "Adjust…",
+    "recordDefault": "Default activity log view",
+    "sendWhileBusy": "When a cat is busy",
+    "steer": "Guide the current task",
+    "queueNext": "Queue as the next task",
+    "notify": "Notifications",
+    "notifyHelp": "Allow notifications in your browser. On iPhone or iPad, add the app to your Home Screen first.",
+    "browserPush": "Browser notifications",
+    "catMessages": "Cat messages",
+    "permRequests": "Permission requests",
+    "mentions": "@ mentions",
+    "signalUpdates": "Signal updates",
+    "view": "View…",
+    "network": "Network",
+    "networkHelp": "Restart after changing the startup settings. Binding to 0.0.0.0 allows devices on the same network or Tailscale to connect.",
+    "previewPort": "Preview port",
+    "listenAddr": "Listening address",
+    "allowLan": "Allow LAN access",
+    "frontendUrl": "Frontend URL",
+    "frontendPort": "Frontend port",
+    "webPreview": "Web preview",
+    "data": "Data",
+    "dataHelp": "You can set separate folders for session logs and uploads. Use key prefixes to separate instances that share a database.",
+    "dataLocation": "Data location",
+    "change": "Change…",
+    "database": "Database",
+    "keyPrefix": "Key prefix",
+    "memoryModeFallback": "In-memory storage (fallback)",
+    "memoryMode": "In-memory storage",
+    "uploadDir": "Upload folder",
+    "sessionLogs": "Session logs",
+    "underRoot": "<project root>{0}",
+    "fullLog": "Full log",
+    "exportMore": "Export…",
+    "retention": "Retention",
+    "retentionHelp": "When messages expire, evidence already stored in memory stays available.",
+    "keepForever": "Keep forever",
+    "days90": "90 days",
+    "days30": "30 days",
+    "messageRetention": "Keep messages for",
+    "threadRetention": "Keep conversations for",
+    "tasks": "Tasks",
+    "taskRetention": "Keep tasks for",
+    "runLogs": "Runtime logs",
+    "timeoutHelp": "If a member produces no output for this long, the task stops and the reply is marked as timed out.",
+    "logLevel": "Log level",
+    "normal": "Normal",
+    "verbose": "Verbose",
+    "errorsOnly": "Errors only",
+    "logRetention": "Keep logs for",
+    "days14": "14 days",
+    "logLocation": "Log location",
+    "memberTimeout": "Timeout without output",
+    "minutes10": "10 minutes",
+    "minutes30": "30 minutes",
+    "minutes60": "60 minutes",
+    "noLimit": "No limit",
+    "security": "Security",
+    "securityHelp": "Without an allowlist, only system folders are blocked. The owner must edit .env and restart to change these settings.",
+    "allowDirs": "Allowed folders",
+    "denyDirs": "Blocked folders",
+    "singleUser": "Local single-user mode",
+    "envHelp": "The app saves editable variables to .env. Some take effect immediately. Others require a restart.",
+    "editableVars": "Editable variables",
+    "editMore": "Edit…",
+    "desktopUpdate": "Desktop updates",
+    "desktopOnly": "Available in the desktop app only.",
+    "autoUpdate": "Check for updates automatically",
+    "checkUpdate": "Check for updates",
+    "process": {
+      "label": "Progress messages"
+    },
     "loadError": "Could not read system configuration.",
     "pushDiag": "Push diagnostics",
     "serverPort": "Service port",
@@ -591,6 +673,7 @@
       "sendTest": "Send test notification"
     },
     "config": {
+      "defaultValue": "Default value {0}",
       "milliseconds": "{0}ms"
     }
   },
@@ -677,6 +760,7 @@
     }
   },
   "mcp": {
+    "market": "Capability center",
     "uninstall": {
       "text": "Uninstall MCP {0}? Its configuration will be removed from all projects and CLI configurations. This cannot be undone.",
       "title": "Uninstall MCP"
@@ -753,6 +837,7 @@
     "unset": "Not set"
   },
   "ext": {
+    "title": "Plugins",
     "installing": "Installing",
     "version": "Version",
     "settings": "Settings ›",
