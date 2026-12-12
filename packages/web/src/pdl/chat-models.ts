@@ -412,6 +412,17 @@ function isPluginReplying(message: ChatMessage, timeline: readonly ChatMessage[]
   const reply = projectTargetReply(message, timeline);
   return !!reply?.showFrame && !reply.terminal;
 }
+
+/** Display this response's wall time without changing the provider's accounting record. */
+function responseDuration(message: ChatMessage, reported?: number) {
+  const response = message.lifecycle;
+  if (response?.kind !== 'response' || response.status !== 'completed') return reported;
+  const { startedAt, completedAt } = response;
+  if (completedAt == null || !Number.isFinite(startedAt) || !Number.isFinite(completedAt) || completedAt < startedAt)
+    return reported;
+  return completedAt - startedAt;
+}
+
 function messageSender(message: ChatMessage) {
   return (
     message.from ??
@@ -713,8 +724,11 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
       const from = messageSender(message),
         { output, body, stdout, md } = text(message);
       const frame = pluginDeliveryReceipt(message) ? projectTargetReply(message, timeline) : undefined;
+      const processing = message.lifecycle?.kind === 'response' && message.lifecycle.status === 'processing';
       const usage =
-        message.type === 'assistant' && !message.isStreaming && !frame ? message.metadata?.usage : undefined;
+        message.type === 'assistant' && !message.isStreaming && !processing && !frame
+          ? message.metadata?.usage
+          : undefined;
       const execution = executionVM(message, output, stdout, data.threadId);
       const toolCount = execution?.groups[2].items.filter((row) => row.kind === 'tool').length ?? 0;
       const slot = replying(message)
@@ -984,7 +998,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
               },
               { kind: 'cacheRead', value: usage.cacheReadTokens },
               { kind: usage.costEstimated ? 'estimatedCost' : 'cost', value: usage.costUsd },
-              { kind: 'duration', value: usage.durationMs },
+              { kind: 'duration', value: responseDuration(message, usage.durationMs) },
             ].filter(({ value }) => value != null)
           : null,
         meta: frame
