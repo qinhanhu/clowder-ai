@@ -64,13 +64,27 @@ export function useWorksSourceRefresh(
   }, [enabled, materialKey, threadId, refetch, hasActive]);
   useEffect(() => {
     if (!enabled) return;
+    let activityTimer: ReturnType<typeof setTimeout> | undefined;
     const changed = (event: Event) => {
       const change = worksSourceInvalidation(event);
       if (!change || (scopeToThread && threadId && change.threadId && change.threadId !== threadId)) return;
+      // Parallel member progress often arrives in bursts. Material publications
+      // and access changes supersede any delayed activity read for this thread.
+      if (scopeToThread && change.reason === 'activity') {
+        if (activityTimer === undefined)
+          activityTimer = setTimeout(() => {
+            activityTimer = undefined;
+            refetch(change);
+          }, 150);
+        return;
+      }
+      clearTimeout(activityTimer);
+      activityTimer = undefined;
       refetch(change);
     };
     window.addEventListener('cat-cafe:entrusted-work-projection-invalidated', changed);
     return () => {
+      clearTimeout(activityTimer);
       window.removeEventListener('cat-cafe:entrusted-work-projection-invalidated', changed);
     };
   }, [enabled, threadId, refetch, scopeToThread]);

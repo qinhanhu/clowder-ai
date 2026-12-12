@@ -95,7 +95,27 @@ function bindInbox() {
   function requireCurrent() {
     if (!confirmed) throw new Error(tc('inboxRefresh.retained'));
   }
+  let activityTimer;
+  function cancelActivityRead() {
+    clearTimeout(activityTimer);
+    activityTimer = undefined;
+  }
+  function scheduleActivityRead() {
+    if (activityTimer !== undefined) return;
+    // A parallel turn can invalidate this same owner view many times. Withdraw
+    // write authority and fence older reads now, even while collecting the burst.
+    ++sequence;
+    confirmed = false;
+    chatDataRender();
+    activityTimer = setTimeout(function () {
+      activityTimer = undefined;
+      if (!heldNeeded.has('inbox')) return;
+      const pending = loadDemanded();
+      if (pending) settleHold(pending);
+    }, 150);
+  }
   async function load() {
+    cancelActivityRead();
     started = true;
     waitingForSidebar = false;
     const ticket = ++sequence;
@@ -170,6 +190,7 @@ function bindInbox() {
     else if (!sidebarFirst()) settleHold(load());
   });
   api.on('session:changed', function (identity) {
+    cancelActivityRead();
     owner = identity && identity.ownerUserId;
     ++sequence;
     confirmed = false;
@@ -177,6 +198,7 @@ function bindInbox() {
     if (heldNeeded.has('inbox')) return loadDemanded();
   });
   api.on('sources:needed', function (diff) {
+    if (!heldNeeded.has('inbox')) cancelActivityRead();
     if (diff.added.indexOf('inbox') < 0 || !heldNeeded.has('inbox')) return;
     const pending = loadDemanded();
     if (pending) settleHold(pending);
@@ -191,8 +213,12 @@ function bindInbox() {
     'cat-cafe:custody-offer-updated',
     'cat-cafe:user-mention-updated',
   ].forEach(function (event) {
-    api.on(event, function () {
-      if (heldNeeded.has('inbox')) return loadDemanded();
+    api.on(event, function (detail) {
+      if (!heldNeeded.has('inbox')) return;
+      // Explicit changes, including access revocation, always read immediately.
+      if (event === 'cat-cafe:entrusted-work-projection-invalidated' && !detail?.reason && !sidebarFirst())
+        return scheduleActivityRead();
+      return loadDemanded();
     });
   });
   function mentions(page) {
