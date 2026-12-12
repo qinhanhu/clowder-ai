@@ -1146,6 +1146,7 @@ window.clowderChat = {
           const p = CS.pop,
             item = cafeTypedItems()[+d.i];
           if (p.kind === 'mention') d = { insert: d.text + ' ' };
+          else if (p.kind === 'slash') d = { insert: item.command + (p.end === CS.draft[p.input].length ? ' ' : '') };
           else if (item.kind === 'THREAD') d = { kind: 'thread', id: item.id };
           else if (item.kind === 'FILE') d = { kind: 'file', id: item.path, path: item.path };
           else if (item.kind === 'work')

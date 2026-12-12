@@ -4937,6 +4937,31 @@ describe('unmodified runtime and project chat bindings', () => {
       dom.window.close();
     }
   });
+  it('completes a slash command with Tab without sending, losing the suffix or looking up a context', async () => {
+    const { dom, w, data, ui, action, errors } = await boot();
+    action.mockImplementation(async (name, args) => {
+      if (name === 'compose') {
+        data.input = args.v;
+        ui.pop = composerTrigger(args.v, Number(args.pos));
+      }
+    });
+    try {
+      const input = w.document.getElementById('chat-input');
+      input.focus();
+      input.value = '/reca tail';
+      input.setSelectionRange(5, 5);
+      input.dispatchEvent(new w.Event('input', { bubbles: true }));
+      await w.__settled();
+      expect(w.document.querySelector('[data-pop="chat.pop"]')?.textContent).toContain('/recall');
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { bubbles: true, key: 'Tab' }));
+      await w.__settled();
+      expect(data.input).toBe('/recall tail');
+      expect(action.mock.calls.some(([name]) => name === 'send' || name === 'cafeTypedPick')).toBe(false);
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      dom.window.close();
+    }
+  });
   it('opens real member candidates at the caret and chooses one without sending or losing the input suffix', async () => {
     const { dom, w, data, ui, action, errors } = await boot();
     action.mockImplementation(async (name, args) => {

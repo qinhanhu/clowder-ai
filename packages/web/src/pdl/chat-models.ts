@@ -317,11 +317,23 @@ function buildExecutionVM(
   };
 }
 
+const composerCommands = CORE_COMMANDS.filter((command) => command.surface !== 'connector');
+
 export function composerTrigger(text: string, caret: number): ChatUiState['pop'] {
-  const mention = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, caret));
+  const before = text.slice(0, caret);
+  // Leave complete commands to Enter and never capture a path or a slash inside prose.
+  if (
+    /^\/[\w-]*$/.test(before) &&
+    (caret === text.length || /\s/.test(text.charAt(caret))) &&
+    composerCommands.some((command) => command.name.startsWith(before)) &&
+    !composerCommands.some((command) => command.name === before)
+  ) {
+    return { kind: 'slash', typed: true, q: before.slice(1), start: 0, end: caret, i: 0 };
+  }
+  const mention = /(^|\s)@([^\s@]*)$/.exec(before);
   if (mention)
     return { kind: 'mention', typed: true, q: mention[2], start: caret - mention[2].length - 1, end: caret, i: 0 };
-  const match = /(^|\s)#([^\s#]*)$/.exec(text.slice(0, caret));
+  const match = /(^|\s)#([^\s#]*)$/.exec(before);
   if (match) return { kind: 'ctx', typed: true, q: match[2], start: caret - match[2].length - 1, end: caret, i: 0 };
   return null;
 }
@@ -1636,9 +1648,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
         contextFilter: pop()?.q ?? '',
       };
       if (kind === 'slash') {
-        const commands = CORE_COMMANDS.filter(
-          (c) => c.surface !== 'connector' && c.name.slice(1).startsWith(pop()?.q ?? ''),
-        );
+        const commands = composerCommands.filter((c) => c.name.slice(1).startsWith(pop()?.q ?? ''));
         return {
           ...base,
           commands: commands.map((c, index) => ({

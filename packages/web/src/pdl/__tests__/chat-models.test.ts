@@ -213,6 +213,14 @@ describe('chat contract projections', () => {
     expect(composerTrigger('a@b', 3)).toBeNull();
     expect(composerTrigger('a#b', 3)).toBeNull();
   });
+  it('suggests slash commands only for an unfinished leading command', () => {
+    expect(composerTrigger('/', 1)).toMatchObject({ kind: 'slash', q: '', start: 0, end: 1 });
+    expect(composerTrigger('/rec tail', 4)).toMatchObject({ kind: 'slash', q: 'rec', start: 0, end: 4 });
+    for (const text of ['/vote', '/vote status', '/help', '/unknown', 'use /rec', '/tmp/a', 'https://example.org/']) {
+      expect(composerTrigger(text, text.length)).toBeNull();
+    }
+    expect(composerTrigger('/home/project', 2)).toBeNull();
+  });
   it('pairs tools only within the same execution, uses existing details and groups thinking, actual subagents and tools', () => {
     const data = fixtureData(),
       message = data.messages[1];
