@@ -10577,6 +10577,7 @@ it('reads inbox confirmations and uses native mention revision coordinates for r
     await w.__settled();
     const restore = w.document.querySelector('[data-act="remove"][data-entity="ibIgnored"]');
     expect(restore).not.toBeNull();
+    expect(restore.closest('.lr-head')?.textContent).toContain(mention.content);
     restore.click();
     await vi.waitFor(() => expect(calls.some((c) => c.path.endsWith('/restore'))).toBe(true));
     await w.__settled();

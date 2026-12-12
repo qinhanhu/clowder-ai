@@ -490,7 +490,11 @@ function bindInbox() {
     };
   }
   function historyRow(m, entity) {
-    return Object.assign({}, mentionRow(m), { ignored: entity === 'ibIgnored', handled: entity === 'ibBack' });
+    return Object.assign({}, mentionRow(m), {
+      title: m.content,
+      ignored: entity === 'ibIgnored',
+      handled: entity === 'ibBack',
+    });
   }
   VM.cafeInbox = function () {
     if (projectionNeeded) projectionNeeded.add('inbox');
