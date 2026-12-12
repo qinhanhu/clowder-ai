@@ -18,6 +18,7 @@ export interface MemoryPageReadOptions {
   ownerUserId: string;
   provider?: Pick<MemoryPluginHost, 'attempt'>;
   recallProvider?: Pick<MemoryPluginHost, 'attempt'>;
+  waitForRecallStartup?: (signal: AbortSignal) => Promise<void>;
   recallSources?: { threadStore: Parameters<typeof readMemoryRecallStats>[1] };
   readRecallStats?: RecallStatsReader;
   searchSources?: MemorySearchSources;
@@ -55,10 +56,13 @@ export const memoryPageReadRoutes: FastifyPluginAsync<MemoryPageReadOptions> = a
     try {
       if (!recallProvider) return reply.code(503).send({ error: 'Recall reader unavailable' });
       const { cursor: _encoded, ...filters } = parsed.data;
-      const privateOwnerAccess =
-        resolveDirectLocalAuthorizationUserId(request, { requireOwnerSession: true }) === opts.ownerUserId;
-      const result = await withRecallMetricsSignal(request, reply, (signal) =>
-        callMemoryOwner(
+      const result = await withRecallMetricsSignal(request, reply, async (signal) => {
+        await opts.waitForRecallStartup?.(signal);
+        signal.throwIfAborted();
+        request.assertSessionCurrent?.();
+        const privateOwnerAccess =
+          resolveDirectLocalAuthorizationUserId(request, { requireOwnerSession: true }) === opts.ownerUserId;
+        return callMemoryOwner(
           recallProvider,
           { operation: 'cue.recall_page', input: { ...filters, ...(cursor ? { cursor } : {}) } },
           cueRecallPageResponseSchema,
@@ -71,8 +75,8 @@ export const memoryPageReadRoutes: FastifyPluginAsync<MemoryPageReadOptions> = a
             signal,
             assertCurrent: request.assertSessionCurrent,
           },
-        ),
-      );
+        );
+      });
       request.assertSessionCurrent?.();
       if ('status' in result) return reply.code(result.status).send({ error: result.error });
       const { next, ...page } = result;

@@ -11,6 +11,7 @@ import {
 import { messageContentRevision } from '../../../cats/services/stores/message-content-projection.js';
 import { messageFrom } from '../../../cats/services/stores/message-from.js';
 import { currentPluginCallContext, type PluginCallContext } from '../../carrier/plugin-call-context.js';
+import { currentScheduledAction } from '../../carrier/plugin-schedule-context.js';
 
 const sourceRef = z.string().min(1).max(200);
 
@@ -18,6 +19,7 @@ const sourceRef = z.string().min(1).max(200);
 export function createMemorySourceHost(
   options: ConversationSourceReaders & {
     pluginInstanceId: string;
+    scheduledIndexRead?: () => AbortSignal | undefined;
     assertActivation(): void;
   },
 ) {
@@ -52,6 +54,18 @@ export function createMemorySourceHost(
       }));
     },
     async assertCurrent() {
+      // Background indexing needs only a liveness fence. Never synthesize a
+      // conversation actor or let a schedule override an existing caller.
+      const scheduled = currentScheduledAction(options.pluginInstanceId, 'threadIndex.refreshPending');
+      if (
+        scheduled?.contributionId === 'thread-index' &&
+        !currentPluginCallContext(options.pluginInstanceId) &&
+        options.scheduledIndexRead?.() === scheduled.signal
+      ) {
+        options.assertActivation();
+        scheduled.signal.throwIfAborted();
+        return;
+      }
       await withinCall(async () => undefined);
     },
     async canReadThread(threadId: string) {

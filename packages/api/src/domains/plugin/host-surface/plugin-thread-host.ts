@@ -110,6 +110,7 @@ export interface PluginThreadHostDeps extends PluginThreadProjectionDeps {
   readonly assertCurrent?: () => void;
   readonly pluginInstanceId?: string;
   readonly invocationSource?: PluginThreadInvocationSource;
+  readonly scheduledStoredRead?: () => AbortSignal | undefined;
 }
 
 export function createUnavailablePluginThreadHost(): PluginThreadHost {
@@ -255,6 +256,19 @@ export function createPluginThreadHost(input: PluginThreadHostDeps): PluginThrea
   };
 
   function requireStoredReadOwner(caller: ReturnType<typeof currentPluginCallContext>) {
+    // A Host-issued, occurrence-bound read window is separate from a caller
+    // identity. It cannot upgrade a scoped request or outlive its activation.
+    const window = !caller && input.scheduledStoredRead?.();
+    if (window) {
+      const assertCurrent = () => {
+        requireService();
+        window.throwIfAborted();
+        if (input.scheduledStoredRead?.() !== window)
+          throw new ExternalPluginRuntimeError('DELIVERY_REJECTED', 'Scheduled stored read expired');
+      };
+      assertCurrent();
+      return { userId: input.ownerUserId, conversationRead: undefined, assertCurrent };
+    }
     if (
       caller?.userId !== input.ownerUserId ||
       caller.catId !== 'user' ||

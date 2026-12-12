@@ -6517,6 +6517,14 @@ async function initializeApi(
     readLibrary,
     searchSources: { pageDocumentsProvider: memoryProvider, readLibrary, tasteBrowse, messageSearchService },
     recallProvider: memoryProvider,
+    waitForRecallStartup: async (signal) => {
+      if (isMemoryReady()) return;
+      // Only a live restart can delay the read. Leave time within the browser's 30s request budget.
+      await pluginRuntime.lifecycle.waitForRestartResumes(
+        new Set([MEMORY_PLUGIN_ID]),
+        AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      );
+    },
     recallSources: { threadStore },
     readRecallStats: (input) => memoryProvider.readRecallStats(input, privateUserId),
     provider: memoryProvider,

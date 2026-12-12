@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { memoryDescriptor } from '@clowder-ai/plugin-memory-contract';
 import Fastify from 'fastify';
-import { resolveMemoryDataLocations } from '../dist/config/memory-data-locations.js';
+import { activeMemoryDataLocations, resolveMemoryDataLocations } from '../dist/config/memory-data-locations.js';
 import { MessageStore } from '../dist/domains/cats/services/stores/ports/MessageStore.js';
 import { ThreadStore } from '../dist/domains/cats/services/stores/ports/ThreadStore.js';
 import {
@@ -25,6 +25,55 @@ import { catalogEntry, manifest, packageArchive } from './plugin-official-packag
 
 const pluginId = 'official.memory';
 const packageName = '@clowder-ai/memory-plugin';
+
+test('a fresh project can start its thread index without an optional global projection', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'memory-new-project-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const plugin = join(root, 'plugin');
+  const dataDir = join(root, 'data');
+  const locations = resolveMemoryDataLocations({ dataDir, globalDbPath: join(dataDir, 'global_knowledge.sqlite') });
+  const globalKnowledge = { ownerUserId: 'u', skillsRoot: join(root, 'skills'), memoryRoot: join(root, 'projects') };
+  const projectIndex = { ownerUserId: 'u', docsRoot: join(root, 'docs') };
+  const data = { ...locations, globalKnowledge, projectIndex };
+  assert.deepEqual(await activeMemoryDataLocations(data, plugin), { ...locations, projectIndex });
+  await mkdir(join(plugin, 'distilled-truths'), { recursive: true });
+  await mkdir(join(plugin, 'library', 'domain-personal-memory'), { recursive: true });
+  assert.deepEqual(await activeMemoryDataLocations(data, plugin), { ...locations, projectIndex });
+  assert.equal(data.globalKnowledge, globalKnowledge);
+  assert.equal(await activeMemoryDataLocations(locations, plugin), locations);
+  assert.equal(await activeMemoryDataLocations(undefined, plugin), undefined);
+  for (const override of [':memory:', join(root, 'custom.sqlite')]) {
+    const configured = { ...data, globalDbPath: override };
+    assert.equal(await activeMemoryDataLocations(configured, plugin), configured);
+  }
+});
+
+test('global projection setup keeps existing sources, stores and path errors visible', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'memory-existing-project-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const entry of [
+    'skills',
+    'projects',
+    'data/global_knowledge.sqlite',
+    'plugin/global_knowledge.sqlite',
+    'data/distilled-truths/note.md',
+    'plugin/distilled-truths/note.md',
+    'plugin/distilled-truths',
+    'plugin/library/domain-personal-memory/index.sqlite',
+    'data/library/domain-personal-memory/index.sqlite',
+  ]) {
+    const base = await mkdtemp(join(root, 'case-'));
+    const dataDir = join(base, 'data');
+    const data = {
+      ...resolveMemoryDataLocations({ dataDir, globalDbPath: join(dataDir, 'global_knowledge.sqlite') }),
+      globalKnowledge: { ownerUserId: 'u', skillsRoot: join(base, 'skills'), memoryRoot: join(base, 'projects') },
+    };
+    const target = join(base, entry);
+    await mkdir(join(target, '..'), { recursive: true });
+    await writeFile(target, 'fixture');
+    assert.equal(await activeMemoryDataLocations(data, join(base, 'plugin')), data, entry);
+  }
+});
 
 test('the Manager updates a memory worker and restores the previous worker with the same thread data after rejection', async (t) => {
   const projectRoot = await mkdtemp(join(tmpdir(), 'memory-carrier-'));
