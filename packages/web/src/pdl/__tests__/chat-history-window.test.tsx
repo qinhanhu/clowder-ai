@@ -31,6 +31,17 @@ it('reveals cached rows first and exposes one more slice immediately after the s
   expect(await act(result.current.loadEarlier)).toBe(true);
   expect(result.current.viewportMessages).toEqual(last(90));
   expect(history.loadEarlier).toHaveBeenCalledTimes(2);
+  // Only ten cached rows remain. Don't carry unused capacity across the next page boundary.
+  await act(result.current.loadEarlier);
+  expect(result.current.viewportMessages).toEqual(last(100));
+  history.loadEarlier.mockImplementation(async () => {
+    history.messages = last(150);
+    return true;
+  });
+  await act(result.current.loadEarlier);
+  await act(rerender);
+  expect(result.current.viewportMessages).toEqual(last(120));
+  expect(history.loadEarlier).toHaveBeenCalledTimes(3);
 });
 
 it('keeps export unbounded and delegates every read to the server', async () => {

@@ -3,7 +3,10 @@ import type { useChatHistory } from '@/hooks/useChatHistory';
 
 export function useChatHistoryWindow<T>(
   threadId: string,
-  history: { messages: T[]; loadEarlier: ReturnType<typeof useChatHistory>['loadEarlier'] },
+  {
+    messages,
+    loadEarlier: fetchEarlier,
+  }: { messages: T[]; loadEarlier: ReturnType<typeof useChatHistory>['loadEarlier'] },
   unbounded: boolean,
 ) {
   const reader = useMemo(() => ({ threadId, unbounded }), [threadId, unbounded]);
@@ -16,19 +19,20 @@ export function useChatHistoryWindow<T>(
   }, [reader]);
   const [messageWindow, setMessageWindow] = useState<{ reader: typeof reader; count: number }>();
   const windowSize = messageWindow?.reader === reader ? messageWindow.count : 10;
-  const clipped = !unbounded && history.messages.length > windowSize;
+  const clipped = !unbounded && messages.length > windowSize;
   const viewportMessages = useMemo(
-    () => (clipped ? history.messages.slice(-windowSize) : history.messages),
-    [clipped, history.messages, windowSize],
+    () => (clipped ? messages.slice(-windowSize) : messages),
+    [clipped, messages, windowSize],
   );
+  const visibleCount = viewportMessages.length;
   const loadEarlier = useCallback(async () => {
     if (active.current !== reader) return false;
-    if (unbounded) return history.loadEarlier();
+    if (unbounded) return fetchEarlier();
     // Cached rows and freshly fetched rows both need to enter the visible slice.
     // A failed read must leave the same boundary available for an explicit retry.
-    if (!clipped && ((await history.loadEarlier()) !== true || active.current !== reader)) return false;
-    setMessageWindow({ reader, count: windowSize + 20 });
+    if (!clipped && ((await fetchEarlier()) !== true || active.current !== reader)) return false;
+    setMessageWindow({ reader, count: visibleCount + 20 });
     return true;
-  }, [clipped, history.loadEarlier, reader, unbounded, windowSize]);
+  }, [clipped, fetchEarlier, reader, unbounded, visibleCount]);
   return { viewportMessages, clipped, loadEarlier };
 }
