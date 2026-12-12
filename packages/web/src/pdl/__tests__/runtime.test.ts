@@ -12183,6 +12183,20 @@ describe('console sidebar group preference', () => {
     }
   });
 
+  it.each([true, false])('toggles favorites from the stored favorited flag (%s)', async (favorited) => {
+    const { dom, w, action, data } = await boot(undefined, (chat) => {
+      chat.threads[0] = { ...chat.threads[0], favorited };
+    });
+    try {
+      const id = data.threads[0].id;
+      await w.eval(`A.setStatus({entity:'thread',id:${JSON.stringify(id)},field:'fav'})`);
+      await w.__settled();
+      expect(action).toHaveBeenCalledWith('threadStatus', { id, field: 'fav', v: String(!favorited) }, undefined);
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('keeps group selection usable when local storage writes fail', async () => {
     const { dom, w, ui } = await boot();
     try {

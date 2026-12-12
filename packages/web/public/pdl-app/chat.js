@@ -1680,6 +1680,11 @@ window.clowderChat = {
     };
     ENT.thread = {
       coll: threads,
+      get: function (id) {
+        const thread = threads().find((t) => t.id === id);
+        // setStatus toggles the menu field, while the sidebar stores its value as favorited.
+        return thread && { ...thread, fav: !!thread.favorited };
+      },
       name: 'title',
       rename: function (x, v) {
         return chatAction('rename', { id: x.id, v: v });
