@@ -191,6 +191,7 @@ pdl:
                                 map:
                                   ready: true
                                   loginRequired: true
+                                  needsConfig: true
                                   _: false
                               blocks:
                                 - type: text
@@ -33792,9 +33793,8 @@ pdl:
                 fmt: at
               - parts:
                   - t:wsSignals.tier
-                  - " "
                   - "@tier"
-                sep: ""
+                sep: " "
                 when: "@tier"
             sep: " · "
           - text: t:wsSignals.list.sub

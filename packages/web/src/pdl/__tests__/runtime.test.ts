@@ -10984,6 +10984,7 @@ describe('Agent Access detection readiness', () => {
           selectable: false,
           readiness: { status: 'login_required' },
         },
+        { id: 'setup', label: 'Installed pending setup', installed: true, selectable: false, requiresSetup: true },
         { id: 'ready', label: 'Ready without action', installed: true, selectable: true },
       ],
       partialFailures: [{ id: 'broken' }],
@@ -11005,6 +11006,9 @@ describe('Agent Access detection readiness', () => {
       const settingsAction = '[data-act="nativeReadinessAction"]';
       const clients = Array.from(w.document.querySelectorAll('[data-note="native-client"]') as NodeListOf<HTMLElement>);
       const blocked = clients.find((client) => client.textContent?.includes('Needs settings'));
+      const setup = clients.find((client) => client.textContent?.includes('Installed pending setup'));
+      expect(setup?.querySelector(settingsAction)?.textContent).toBe('打开插件设置');
+      expect(setup?.querySelector('[data-act="nativeCopyLogin"]')).toBeNull();
       const ready = clients.find((client) => client.textContent?.includes('Ready without action'));
       const openSettings = blocked?.querySelector<HTMLButtonElement>(settingsAction);
       expect(openSettings?.textContent).toBe('打开插件设置');
