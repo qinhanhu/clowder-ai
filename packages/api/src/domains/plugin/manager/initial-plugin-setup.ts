@@ -5,6 +5,7 @@ export interface InitialPluginSetupSnapshot {
   readonly total: number;
   readonly completed: number;
   readonly pending: number;
+  readonly retryScheduled: boolean;
   readonly failed: readonly { pluginId: string; reason: InitialPluginFailure }[];
   readonly lastAttemptAt: number | null;
 }
@@ -29,6 +30,7 @@ export function createInitialPluginSetup(options: {
     total: completed.size + pending.size + failures.size,
     completed: completed.size,
     pending: pending.size,
+    retryScheduled: timer !== undefined,
     failed: Array.from(failures, ([pluginId, reason]) => ({ pluginId, reason })),
     lastAttemptAt,
   });
@@ -65,17 +67,20 @@ export function createInitialPluginSetup(options: {
     active = Promise.resolve()
       .then(() => options.run(progress))
       .then(
-        () => failures.size > 0,
+        () => ({
+          failed: failures.size > 0,
+          retry: [...failures.values()].some((reason) => reason !== 'incompatible-manifest'),
+        }),
         (error: unknown) => {
           if (!options.signal.aborted) options.onFailure(error);
-          return true;
+          return { failed: true, retry: true };
         },
       )
-      .then((failed) => {
+      .then(({ failed, retry }) => {
         if (options.signal.aborted) return;
         status = failed ? (completed.size ? 'partial' : 'failed') : 'complete';
         const delay = delays[attempt];
-        if (failed && delay !== undefined) timer = setTimeout(() => start(attempt + 1), delay).unref();
+        if (retry && delay !== undefined) timer = setTimeout(() => start(attempt + 1), delay).unref();
       })
       .finally(() => {
         active = undefined;

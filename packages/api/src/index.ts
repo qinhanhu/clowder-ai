@@ -4801,9 +4801,12 @@ async function initializeApi(
     deploymentId: sharedMcpDeploymentId(`http://127.0.0.1:${PORT}`),
     browser: sharedBrowser,
   });
-  const { createInitialPluginWaiter, isBundledArchivePromotion, prepareHostInitialPlugins } = await import(
-    './domains/plugin/manager/initial-plugin-installation.js'
-  );
+  const {
+    createInitialPluginWaiter,
+    isBundledArchivePromotion,
+    isIncompatiblePluginManifest,
+    prepareHostInitialPlugins,
+  } = await import('./domains/plugin/manager/initial-plugin-installation.js');
   const { createInitialPluginSetup } = await import('./domains/plugin/manager/initial-plugin-setup.js');
   // Discovery/downloads are optional startup work. Like desktop window
   // recovery, they must wait for listening rather than hold HTTP readiness.
@@ -4829,7 +4832,9 @@ async function initializeApi(
           if (bundledDefaultIds.has(pluginId)) bundledSetupFailed = true;
           app.log.warn(
             { pluginId, err: error },
-            '[api] Initial plugin setup pending. For proxy access, set NODE_USE_ENV_PROXY=1 and HTTPS_PROXY.',
+            isIncompatiblePluginManifest(error)
+              ? '[api] Initial plugin manifest is incompatible with this Host. Retry after updating the plugin or Host.'
+              : '[api] Initial plugin setup pending. For proxy access, set NODE_USE_ENV_PROXY=1 and HTTPS_PROXY.',
           );
         },
       });

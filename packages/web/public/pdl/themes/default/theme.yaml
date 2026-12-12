@@ -29772,6 +29772,18 @@ pdl:
                   - $.setup.completed
                   - $.setup.total
             - type: notice
+              when: $.setup.incompatible
+              tone: warn
+              text:
+                t: pluginInitialSetup.incompatible
+                args:
+                  - $.setup.incompatible
+              action:
+                - type: button
+                  sm: true
+                  label: t:pluginInitialSetup.retry
+                  act: initialPluginSetupRetry
+            - type: notice
               when: $.setup.needsRetry
               tone: warn
               text: t:pluginInitialSetup.failed

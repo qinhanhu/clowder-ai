@@ -36,6 +36,13 @@ export class ExternalPluginRuntimeError extends Error {
   }
 }
 
+/** A parsed manifest rejected by the Host contract cannot heal by repeating the same download. */
+export class PluginManifestContractError extends ExternalPluginRuntimeError {
+  constructor() {
+    super('PACKAGE_AUTHORITY_MISMATCH', 'installed package manifest fails the published contract');
+  }
+}
+
 export function isPluginStartupInterruption(error: unknown): boolean {
   return error instanceof ExternalPluginRuntimeError
     ? error.code === 'PACKAGE_STAGING_INTERRUPTED' || error.code === 'HANDSHAKE_TIMEOUT'

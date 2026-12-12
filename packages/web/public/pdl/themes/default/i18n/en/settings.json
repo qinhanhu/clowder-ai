@@ -1,5 +1,5 @@
 {
-  "pluginInitialSetup": {"running":"Preparing essential plugins ({0}/{1} completed)…","failed":"Some essential plugins are still missing. Check your connection and try again.","retry":"Retry setup"},
+  "pluginInitialSetup": {"running":"Preparing essential plugins ({0}/{1} completed)…","failed":"Some essential plugins are still missing. Check the plugin details and try again.","incompatible":"The following plugins are incompatible with this version of Clowder AI. Update Clowder AI or the affected plugins and try again. ({0})","retry":"Retry setup"},
   "pluginTaxonomy": {
     "searchPlaceholder": "Search plugins by name, purpose, or tag",
     "noMatches": "No plugins match this category.",

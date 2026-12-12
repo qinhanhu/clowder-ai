@@ -37,6 +37,7 @@ test('initial setup reports partial progress, retries automatically, and joins a
     total: 2,
     completed: 1,
     pending: 0,
+    retryScheduled: true,
     failed: [{ pluginId: 'test.remote', reason: 'release-unavailable' }],
     lastAttemptAt: setup.snapshot().lastAttemptAt,
   });
@@ -51,6 +52,7 @@ test('initial setup reports partial progress, retries automatically, and joins a
   release.resolve();
   await setup.waitForActive();
   assert.equal(setup.snapshot().status, 'complete');
+  assert.equal(setup.snapshot().retryScheduled, false);
   assert.equal(setup.snapshot().completed, 2);
   assert.deepEqual(setup.snapshot().failed, []);
 });
@@ -73,6 +75,7 @@ test('backoff is bounded and abort cancels a scheduled retry', async () => {
     setup.retry();
     await setup.waitForActive();
     assert.equal(setup.snapshot().status, 'failed');
+    assert.equal(setup.snapshot().retryScheduled, true);
     if (abort) controller.abort();
     else
       await Promise.race([
@@ -81,8 +84,37 @@ test('backoff is bounded and abort cancels a scheduled retry', async () => {
       ]);
     await sleep(50);
     assert.equal(attempts, abort ? 1 : 4);
+    assert.equal(setup.snapshot().retryScheduled, false);
     controller.abort();
   }
+});
+
+test('a rejected manifest stays visible without retrying the same bytes until a manual retry', async (t) => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  let attempts = 0;
+  const setup = createInitialPluginSetup({
+    signal: controller.signal,
+    retryDelays: [1, 2],
+    async run(progress) {
+      attempts++;
+      progress.planned(['test.mismatch']);
+      if (attempts === 1) progress.failed('test.mismatch', 'incompatible-manifest');
+      else progress.completed('test.mismatch');
+    },
+    onFailure: assert.fail,
+  });
+  setup.retry();
+  await setup.waitForActive();
+  await sleep(35);
+  assert.equal(attempts, 1);
+  assert.equal(setup.snapshot().status, 'failed');
+  assert.equal(setup.snapshot().retryScheduled, false);
+  assert.deepEqual(setup.snapshot().failed, [{ pluginId: 'test.mismatch', reason: 'incompatible-manifest' }]);
+  setup.retry();
+  await setup.waitForActive();
+  assert.equal(attempts, 2);
+  assert.equal(setup.snapshot().status, 'complete');
 });
 
 test('the setup retry route recovers a failed run and rejects unauthorized writes', async (t) => {
