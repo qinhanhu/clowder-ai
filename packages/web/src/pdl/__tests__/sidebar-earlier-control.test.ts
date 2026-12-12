@@ -49,6 +49,7 @@ describe('sidebar history control', () => {
         VM: {},
         APP_CLASS: [],
         NAV_RESET: [],
+        pdlLayout: () => ({}),
         CT_DRAW: {},
         SET_AFTER: {},
         ENT: { thread: {}, proj: {} },
