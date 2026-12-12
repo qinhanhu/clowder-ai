@@ -1932,6 +1932,7 @@ describe('r136 setting owners through copied views', () => {
       w.eval("go('skills')");
       await w.__settled();
       expect(w.document.querySelector('[data-view="page.skills"]')?.textContent).toContain('Actual skill');
+      expect(w.document.querySelector('[data-view="page.skills"]')?.textContent).toContain('缺少依赖 · 3 个 MCP');
       await w.eval("CHANGES.capProject({target:{value:'/workspace/fixture'}})");
       await w.__settled();
       await w.eval("A.setStatus({entity:'mcpCat',id:'mcp-one|codex',v:'false'})");

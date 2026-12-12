@@ -112,9 +112,10 @@ function bindCapabilities() {
       })
       .map(function (item) {
         const index = all.indexOf(item);
+        const dependencies = issues(item);
         return {
           category: item.category,
-          issue: issues(item)[0],
+          issue: dependencies.length ? { ...dependencies[0], n: dependencies.length } : undefined,
           foldKey: 'v2-' + type + '-' + item.id,
           expanded: !!S.folds['v2-' + type + '-' + item.id],
           ...(type === 'skill'
