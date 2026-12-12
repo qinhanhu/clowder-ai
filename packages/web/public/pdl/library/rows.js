@@ -30,13 +30,18 @@ function listNextRead(el, near) {
   el._nextRead = true; actFn(d.act)(d.args, el);
 }
 nearView('[data-list-next]', listNextRead);
-/* 只有当前聊天流的首行进入视口附近时才翻页。翻页后交给新首行的观察器；
-   旧首行仍在屏幕上、占位行正在补画或读取失败时，都不能从完成回调继续翻页。 */
-const STREAM_HEAD = '#stream [data-own="stream"] > :first-child:not([data-units-held])';
+/* 占位行会原地变成首条消息，登记时也要观察它。只在真实首行进入附近时翻页，
+   读取结束由新首行接棒，失败等下次接近或手动重试。 */
+const STREAM_HEAD = '#stream [data-own="stream"] > :first-child';
 function streamOlderRead(el, near) {
-  if (!near || !STREAM_OLDER.load || el._olderBusy || !el.matches(STREAM_HEAD)) return;
+  if (!near || !STREAM_OLDER.load || el._olderBusy) return;
   el._olderBusy = true;
-  if (STREAM_OLDER.load(function () { el._olderBusy = false; }) === false) el._olderBusy = false;
+  /* 恢复滚动锚点时同一批通知里可能先进入再离开，等这一批的最终位置。 */
+  queueMicrotask(function () {
+    const done = function () { el._olderBusy = false; };
+    if (!el.isConnected || !el.__near || el.hasAttribute('data-units-held') || !el.matches(STREAM_HEAD)) return done();
+    if (!STREAM_OLDER.load || STREAM_OLDER.load(done) === false) done();
+  });
 }
 nearView(STREAM_HEAD, streamOlderRead);
 document.addEventListener('wheel', function (e) {

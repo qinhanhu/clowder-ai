@@ -191,6 +191,7 @@ import {
 } from './settings-actions';
 import { renameThreadTitleOptimistic } from './thread-rename';
 import type { ChatPort, ChatUiState, SidebarSnapshot } from './types';
+import { useChatHistoryWindow } from './useChatHistoryWindow';
 import { useConsoleCommandBindings } from './useConsoleCommandBindings';
 import { useBrakeBindings } from './useOpsBindings';
 import { useReplyBindings } from './useReplyBindings';
@@ -492,18 +493,7 @@ function ChatBinding({
     socketConnected,
     need('chat.readonly') || need('chat.forwardingBlocked') || need('chat.updateRequired'),
   );
-  const [messageWindow, setMessageWindow] = useState<{ id: string; count: number }>();
-  const windowSize = messageWindow?.id === threadId ? messageWindow.count : 10;
-  const clipped = exportMids === undefined && history.messages.length > windowSize;
-  const viewportMessages = useMemo(
-    () => (clipped ? history.messages.slice(-windowSize) : history.messages),
-    [clipped, history.messages, windowSize],
-  );
-  const loadEarlier = useCallback(() => {
-    if (!clipped) return history.loadEarlier();
-    setMessageWindow({ id: threadId, count: windowSize + 20 });
-    return Promise.resolve(true);
-  }, [clipped, history.loadEarlier, threadId, windowSize]);
+  const { viewportMessages, clipped, loadEarlier } = useChatHistoryWindow(threadId, history, exportMids !== undefined);
   const surfaceMessages = useMemo(
     () =>
       exportMids === undefined

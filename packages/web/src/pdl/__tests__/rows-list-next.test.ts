@@ -11,7 +11,9 @@ const { JSDOM } = createRequire(import.meta.url)('jsdom');
    ⋯ 手点继续入口保留。auto 字段由 listNextTail 存进 LIST_NEXT，listNextRead 单独看它。 */
 function rowsContext() {
   const fired: unknown[] = [];
+  const observed: string[] = [];
   const sandbox = createContext({
+    queueMicrotask,
     LIB_CATALOG: {},
     STREAM_OLDER: {},
     pdlTrack: (o: unknown) => o,
@@ -38,7 +40,7 @@ function rowsContext() {
     pv: (v: unknown) => (typeof v === 'string' && v[0] === '$' ? null : v),
     pvArgsObj: (v?: Record<string, unknown>) => v ?? {},
     actFn: (act: string) => (args: unknown, el?: unknown) => fired.push({ act, args, el }),
-    nearView: () => {},
+    nearView: (selector: string) => observed.push(selector),
   });
   runInContext(readFileSync('public/pdl/library/rows.js', 'utf8'), sandbox);
   const ctx = sandbox as {
@@ -49,44 +51,76 @@ function rowsContext() {
     listNextRead(element: { dataset: { listNext: string }; checkVisibility(): boolean }, near: boolean): void;
     A: { listNextGo(data: { k: string }): void };
   };
-  return { ctx, fired };
+  return { ctx, fired, observed };
 }
 
 describe('automatic chat history paging', () => {
-  it('waits for a fresh approach after failure and ignores a former first row when history arrives', () => {
+  it('waits for a fresh approach after failure and ignores a former first row when history arrives', async () => {
     const { ctx } = rowsContext();
     const dom = new JSDOM(
       '<div id="stream"><div data-own="stream" data-stream="chat"><div id="head"></div></div></div>',
     );
     try {
       const doc: Document = dom.window.document;
-      const head = Object.assign(doc.getElementById('head')!, { __near: true });
+      const head = doc.getElementById('head');
+      if (!head) throw new Error('Missing first message');
+      Object.assign(head, { __near: true });
       const reads: Array<(loaded: boolean) => void> = [];
       ctx.STREAM_OLDER.load = (done) => {
         reads.push(done);
       };
       ctx.streamOlderRead(head, true);
       ctx.streamOlderRead(head, true);
+      await Promise.resolve();
       expect(reads).toHaveLength(1);
       reads[0](false);
+      await Promise.resolve();
       expect(reads).toHaveLength(1);
       ctx.streamOlderRead(head, false);
       ctx.streamOlderRead(head, true);
+      await Promise.resolve();
       expect(reads).toHaveLength(2);
-      const earlier = doc.createElement('div');
+      const earlier = Object.assign(doc.createElement('div'), { __near: true });
       head.before(earlier);
       reads[1](true);
       ctx.streamOlderRead(head, true);
+      await Promise.resolve();
       expect(reads).toHaveLength(2);
       ctx.streamOlderRead(earlier, true);
+      await Promise.resolve();
       expect(reads).toHaveLength(3);
     } finally {
       dom.window.close();
     }
   });
 
-  it('does not page the current conversation for a loading placeholder or playback row', () => {
+  it('ignores a transient first-row intersection before the scroll anchor settles in the same batch', async () => {
     const { ctx } = rowsContext();
+    const dom = new JSDOM(
+      '<div id="stream"><div data-own="stream" data-stream="chat"><div id="head"></div></div></div>',
+    );
+    try {
+      let reads = 0;
+      ctx.STREAM_OLDER.load = () => {
+        reads++;
+      };
+      const head = Object.assign(dom.window.document.getElementById('head'), { __near: true });
+      ctx.streamOlderRead(head, true);
+      head.__near = false;
+      ctx.streamOlderRead(head, false);
+      await Promise.resolve();
+      expect(reads).toBe(0);
+      head.__near = true;
+      ctx.streamOlderRead(head, true);
+      await Promise.resolve();
+      expect(reads).toBe(1);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('does not page the current conversation for a loading placeholder or playback row', async () => {
+    const { ctx, observed } = rowsContext();
     const dom = new JSDOM(
       '<div id="stream"><div data-own="stream" data-stream="chat"><div data-units-held></div></div></div>' +
         '<div data-own="stream" data-stream="theater"><div id="replay"></div></div>',
@@ -96,9 +130,17 @@ describe('automatic chat history paging', () => {
       ctx.STREAM_OLDER.load = () => {
         reads++;
       };
-      ctx.streamOlderRead(dom.window.document.querySelector('[data-units-held]'), true);
-      ctx.streamOlderRead(dom.window.document.getElementById('replay'), true);
+      const head = Object.assign(dom.window.document.querySelector('[data-units-held]'), { __near: true });
+      // The renderer can reuse this very node when the deferred messages arrive.
+      expect(observed.some((selector) => head.matches(selector))).toBe(true);
+      ctx.streamOlderRead(head, true);
+      ctx.streamOlderRead(Object.assign(dom.window.document.getElementById('replay'), { __near: true }), true);
+      await Promise.resolve();
       expect(reads).toBe(0);
+      head.removeAttribute('data-units-held');
+      ctx.streamOlderRead(head, true);
+      await Promise.resolve();
+      expect(reads).toBe(1);
     } finally {
       dom.window.close();
     }
