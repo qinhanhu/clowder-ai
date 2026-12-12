@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { useEffect } from 'react';
-import { ScriptTarget, transpileModule } from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useApprovalStatus } from '@/components/rich/use-approval-status';
 import { readApprovalProducerBody } from '@/lib/approval-producer-read';
@@ -9,9 +6,10 @@ import { useApprovalHubStore } from '@/stores/approvalHubStore';
 import { anchoredApprovalNavigation } from '@/test-support/approval-navigation';
 import { apiFetch } from '@/utils/api-client';
 import { markApiGetGeneration } from '@/utils/api-get-generation';
-import { apiSessionIdentity, observeApiSessionOwner } from '@/utils/api-session-identity';
+import { observeApiSessionOwner } from '@/utils/api-session-identity';
+import * as mentionReceipt from '@/utils/mention-read-receipt';
+import * as sidebarSnapshot from '@/utils/sidebar-thread-snapshot';
 import { invalidateSidebarProjection } from '@/utils/sidebar-thread-snapshot';
-import { request } from '../owner-api';
 import { ProposalRecordBinding } from '../PdlAppHost';
 import {
   type ProposalBinding,
@@ -23,6 +21,7 @@ import {
 import { useMessageSourceBindings } from '../useMessageSourceBindings';
 import { useRecallBindings } from '../useRecallBindings';
 import { useSidebarBindings } from '../useSidebarBindings';
+import { useThreadReadReceipt } from '../useThreadReadReceipt';
 import { fixtureData } from './chat-fixture';
 import { act, cleanup, renderHook, waitFor } from './hook-host';
 
@@ -32,7 +31,10 @@ beforeEach(() => {
   approvalResultRead.clear();
   observeApiSessionOwner('owner');
 });
-afterEach(cleanup);
+afterEach(async () => {
+  await cleanup();
+  vi.restoreAllMocks();
+});
 
 it('keeps the shared native body intact and projects the proposal binding from that body', async () => {
   const target: ProposalTarget = {
@@ -179,43 +181,110 @@ it('pulls recall once on entry and uses message increments without re-reading wh
 });
 
 function readReceiptHarness() {
-  const source = readFileSync('src/pdl/PdlAppHost.tsx', 'utf8');
-  const effect = source.split('  const messageCount = history.messages.length;')[1].split('\n  const patchThread =')[0];
-  const invoke = new Function(
-    'useEffect',
-    'history',
-    'exportMids',
-    'documentVisible',
-    'engineMounted',
-    'need',
-    'request',
-    'threadId',
-    'notifyHandledMentionRead',
-    'scheduleSidebarBackgroundInvalidation',
-    'useSidebarProjectionStore',
-    'apiSessionIdentity',
-    transpileModule('const messageCount = history.messages.length;' + effect, {
-      compilerOptions: { target: ScriptTarget.ES2022 },
-    }).outputText,
-  );
-  return (...args: unknown[]) => invoke(...args, apiSessionIdentity);
+  const notify = vi.spyOn(mentionReceipt, 'notifyHandledMentionRead').mockImplementation(() => {});
+  const invalidate = vi.spyOn(sidebarSnapshot, 'scheduleSidebarBackgroundInvalidation').mockImplementation(() => {});
+  return { notify, invalidate };
 }
 
+it('acknowledges each settled response even when its id and position are unchanged', async () => {
+  readReceiptHarness();
+  vi.mocked(apiFetch).mockImplementation(async () => Response.json({ advanced: false, caughtUp: true }));
+  const reply = (id: string, completed: boolean) => ({
+    ...fixtureData().messages[1],
+    id,
+    lifecycle: {
+      kind: 'response' as const,
+      orderKey: id,
+      targetId: id,
+      invocationId: 'run-' + id,
+      inputEntryIds: [],
+      inputMessageIds: [],
+      startedAt: 1,
+      status: completed ? ('completed' as const) : ('processing' as const),
+      ...(completed ? { completedAt: 10 } : {}),
+    },
+  });
+  let messages = [reply('first', false), reply('second', false)];
+  const hook = renderHook(() => useThreadReadReceipt('thread', messages, 1));
+  await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
+  messages = [reply('first', true), reply('second', false)];
+  await act(hook.rerender);
+  await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+  messages = [reply('first', true), reply('second', true)];
+  await act(hook.rerender);
+  await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(3));
+});
+
+it('groups rapid arrival and delivery events without acknowledging a hidden thread later', async () => {
+  readReceiptHarness();
+  vi.mocked(apiFetch).mockImplementation(async () => Response.json({ advanced: false, caughtUp: true }));
+  vi.useFakeTimers();
+  try {
+    let messages: ReturnType<typeof fixtureData>['messages'] = [];
+    let visible = true;
+    const hook = renderHook(() => useThreadReadReceipt('thread', messages, visible && 1));
+    const append = async (id: string) => {
+      messages = [...messages, { ...fixtureData().messages[0], id }];
+      await act(hook.rerender);
+    };
+    await append('one');
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    await append('two');
+    messages = messages.map((message) => ({ ...message, deliveredAt: 50 }));
+    await act(hook.rerender);
+    await act(() => vi.advanceTimersByTimeAsync(51));
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    await append('three');
+    visible = false;
+    await act(hook.rerender);
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    visible = true;
+    await act(hook.rerender);
+    expect(apiFetch).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('cancels scheduled reads across thread changes and waits for a session after sign-out', async () => {
+  readReceiptHarness();
+  vi.mocked(apiFetch).mockImplementation(async () => Response.json({ advanced: false, caughtUp: true }));
+  vi.useFakeTimers();
+  try {
+    let messages: ReturnType<typeof fixtureData>['messages'] = [];
+    let thread = 'first';
+    const hook = renderHook(() => useThreadReadReceipt(thread, messages, 1));
+    messages = fixtureData().messages;
+    await act(hook.rerender);
+    thread = 'second';
+    await act(hook.rerender);
+    messages = [];
+    await act(hook.rerender);
+    observeApiSessionOwner(null);
+    await act(() => vi.advanceTimersByTimeAsync(125));
+    await act(hook.rerender);
+    expect(vi.mocked(apiFetch).mock.calls.map(([path]) => path)).toEqual([
+      '/api/threads/first/read/latest',
+      '/api/threads/second/read/latest',
+    ]);
+    observeApiSessionOwner('owner');
+    await act(hook.rerender);
+    expect(apiFetch).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('skips scheduling for no-op acknowledgements and schedules a read on advance', async () => {
-  const readReceipt = readReceiptHarness();
-  const notify = vi.fn(),
-    invalidate = vi.fn(async () => true);
+  const { notify, invalidate } = readReceiptHarness();
   let advanced = false;
   vi.mocked(apiFetch).mockImplementation(async () =>
     Response.json({ caughtUp: true, advanced, handledMention: false, messageId: 'latest' }),
   );
   let messages: ReturnType<typeof fixtureData>['messages'] = [],
     needed: number | false = false;
-  const hook = renderHook(() =>
-    readReceipt(useEffect, { messages }, undefined, true, true, () => needed, request, 'thread', notify, invalidate, {
-      getState: () => ({ rows: [] }),
-    }),
-  );
+  const hook = renderHook(() => useThreadReadReceipt('thread', messages, needed));
   expect(apiFetch).not.toHaveBeenCalled();
   needed = 1;
   await act(hook.rerender);
@@ -230,26 +299,10 @@ it('skips scheduling for no-op acknowledgements and schedules a read on advance'
 });
 
 it('keeps the canonical read when an acknowledgement is not caught up', async () => {
-  const readReceipt = readReceiptHarness();
-  const notify = vi.fn(),
-    invalidate = vi.fn(async () => true);
+  const { invalidate } = readReceiptHarness();
   vi.mocked(apiFetch).mockImplementation(async () => Response.json({ caughtUp: false, messageId: 'latest' }));
   let needed: number | false = 1;
-  renderHook(() =>
-    readReceipt(
-      useEffect,
-      { messages: fixtureData().messages },
-      undefined,
-      true,
-      true,
-      () => needed,
-      request,
-      'thread',
-      notify,
-      invalidate,
-      { getState: () => ({ rows: [] }) },
-    ),
-  );
+  renderHook(() => useThreadReadReceipt('thread', fixtureData().messages, needed));
   await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(1));
   needed = false;
 });
@@ -386,9 +439,7 @@ it('shares uncertain approval and explicit readback between inbox and native car
 });
 
 it('reconciles a durable read receipt after a newer request or a thread switch', async () => {
-  const readReceipt = readReceiptHarness();
-  const notify = vi.fn();
-  const invalidate = vi.fn(async () => true);
+  const { notify, invalidate } = readReceiptHarness();
   const late = Promise.withResolvers<Response>();
   const wrongOwner = Promise.withResolvers<Response>();
   const committed = () => Response.json({ caughtUp: true, advanced: true, handledMention: true });
@@ -398,11 +449,7 @@ it('reconciles a durable read receipt after a newer request or a thread switch',
     .mockReturnValueOnce(wrongOwner.promise);
   let threadId = 'first';
   let messages: ReturnType<typeof fixtureData>['messages'] = [];
-  const hook = renderHook(() =>
-    readReceipt(useEffect, { messages }, undefined, true, true, () => 1, request, threadId, notify, invalidate, {
-      getState: () => ({ rows: [] }),
-    }),
-  );
+  const hook = renderHook(() => useThreadReadReceipt(threadId, messages, 1));
   messages = fixtureData().messages;
   await act(hook.rerender);
   await waitFor(() => expect(notify).toHaveBeenCalledOnce());
