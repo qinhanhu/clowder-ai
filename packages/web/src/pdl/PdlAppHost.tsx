@@ -84,7 +84,7 @@ import {
 import { useCloudBindingRecovery } from '@/components/useCloudBindingRecovery';
 import { useCloudReply } from '@/components/useCloudReply';
 import { reconcileThreadWithServer } from '@/hooks/queue-reconciliation';
-import { cancelProjectedExecution, useActiveExecutionProjection } from '@/hooks/useActiveExecutionProjection';
+import { cancelProjectedExecutions, useActiveExecutionProjection } from '@/hooks/useActiveExecutionProjection';
 import { type CatData, refreshCatsNow, useCatData } from '@/hooks/useCatData';
 import { useChatHistory } from '@/hooks/useChatHistory';
 import { useCoCreatorConfig } from '@/hooks/useCoCreatorConfig';
@@ -1741,7 +1741,7 @@ function ChatBinding({
             (!args.executionId || e.executionId === args.executionId) &&
             e.cancelability.state === 'cancelable',
         );
-        await Promise.all(runs.map((run) => cancelProjectedExecution(run)));
+        await cancelProjectedExecutions(runs);
         return;
       }
       case 'rename':

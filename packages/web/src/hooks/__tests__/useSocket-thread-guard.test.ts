@@ -877,9 +877,13 @@ describe('useSocket thread guard (P1 regression: cross-thread event leakage)', (
     expect(mockAddFlatActiveInvocation).toHaveBeenCalledWith('inv-1', 'opus', 'execute', undefined);
     expect(mockAddFlatActiveInvocation).toHaveBeenCalledWith('inv-1-kimi', 'kimi', 'execute', undefined);
     expect(Object.keys(mockActiveInvocations)).toHaveLength(2);
-    expect(mockApiFetch).toHaveBeenCalledWith('/api/executions/active?scope=all', {
-      signal: undefined,
-    });
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      '/api/executions/active?scope=all',
+      {
+        signal: undefined,
+      },
+      { afterCurrentGet: true },
+    );
   });
 
   it('message lifecycle changes immediately re-read canonical active execution truth', async () => {
@@ -913,9 +917,13 @@ describe('useSocket thread guard (P1 regression: cross-thread event leakage)', (
     });
     await act(async () => Promise.resolve());
 
-    expect(mockApiFetch).toHaveBeenCalledWith('/api/executions/active?scope=all', {
-      signal: undefined,
-    });
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      '/api/executions/active?scope=all',
+      {
+        signal: undefined,
+      },
+      { afterCurrentGet: true },
+    );
   });
 
   it('spawn_started on background thread registers thread-scoped exact invocation slots', () => {

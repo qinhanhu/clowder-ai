@@ -92,7 +92,7 @@ export const useActiveExecutionStore = create<ActiveExecutionState>((set, get) =
           ? current.unavailableProjectPaths
           : unavailable,
       executionsByKey: sameExecutions ? current.executionsByKey : executionsByKey,
-      waits: response.waits ?? [],
+      waits: !response.waits?.length && !current.waits.length ? current.waits : (response.waits ?? []),
       cancelPendingByKey: Object.fromEntries(
         Object.keys(current.cancelPendingByKey)
           .filter((key) => executionsByKey[key] !== undefined)

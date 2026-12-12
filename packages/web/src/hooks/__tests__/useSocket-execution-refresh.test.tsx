@@ -58,6 +58,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
 });
 
 it('rereads the running members when a run starts in a conversation that has no project', () => {
@@ -71,4 +72,35 @@ it('rereads the running members when a run starts in a conversation that has no 
       });
   });
   expect(refresh).toHaveBeenCalledWith('thread-no-project', null);
+});
+
+it('coalesces parallel terminal events in a bounded window and discards a pending read on unmount', () => {
+  vi.useFakeTimers();
+  act(() => root.render(React.createElement(Host)));
+  const finish = (threadId: string) => {
+    for (const listener of mockSocket.listeners('agent_message'))
+      (listener as (data: unknown) => void)({
+        type: 'done',
+        threadId,
+        catId: 'opus',
+        isFinal: true,
+        timestamp: Date.now(),
+      });
+  };
+  act(() => {
+    for (let i = 0; i < 10; i++) finish('thread-a');
+    vi.advanceTimersByTime(75);
+    finish('thread-b');
+    vi.advanceTimersByTime(50);
+  });
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledWith('thread-b', null);
+  act(() => {
+    finish('thread-c');
+    root.render(null);
+  });
+  act(() => {
+    vi.advanceTimersByTime(200);
+  });
+  expect(refresh).toHaveBeenCalledTimes(1);
 });

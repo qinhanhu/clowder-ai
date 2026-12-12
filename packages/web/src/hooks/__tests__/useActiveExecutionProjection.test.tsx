@@ -16,7 +16,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/utils/api-client', () => ({ apiFetch: mocks.apiFetch }));
 
-import { cancelProjectedExecution, useActiveExecutionProjection } from '../useActiveExecutionProjection';
+import {
+  cancelProjectedExecution,
+  cancelProjectedExecutions,
+  useActiveExecutionProjection,
+} from '../useActiveExecutionProjection';
 
 function liveExecution(): ActiveExecutionProjection {
   return {
@@ -115,14 +119,64 @@ describe('F295 canonical execution hydration', () => {
     expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
   });
 
+  it('starts a single read on a connected mount and skips overlapping interval polls', async () => {
+    let finish!: (response: Response) => void;
+    mocks.apiFetch.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await act(async () => root.render(<Harness threadId="thread-a" connected />));
+    await act(async () => {
+      vi.advanceTimersByTime(8000);
+    });
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish(Response.json({ scope: 'all', executions: [liveExecution()] }));
+    });
+    expect(Object.values(useActiveExecutionStore.getState().executionsByKey)).toEqual([liveExecution()]);
+    await act(async () => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('rereads after a Stop even if an earlier poll still reports an active member', async () => {
+    const execution = liveExecution();
+    const store = useActiveExecutionStore.getState();
+    store.applySnapshot('thread-a', store.beginHydration('thread-a', null), { scope: 'all', executions: [execution] });
+    let finish!: (response: Response) => void;
+    mocks.apiFetch.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await act(async () => root.render(<Harness threadId="thread-a" connected={false} />));
+    mocks.apiFetch.mockResolvedValueOnce(Response.json({ cancelled: true }, { status: 202 }));
+    await cancelProjectedExecution(execution);
+    expect(mocks.apiFetch).toHaveBeenLastCalledWith('/api/executions/active?scope=all', expect.anything(), {
+      afterCurrentGet: true,
+    });
+    await act(async () => {
+      finish(Response.json({ scope: 'all', executions: [execution] }));
+    });
+    expect(useActiveExecutionStore.getState().executionsByKey).toEqual({});
+  });
+
   it('cold-discovers another project without a sidebar start event or a current project', async () => {
     const execution = { ...liveExecution(), threadId: 'unseen-planet-thread', projectPath: '/project/planet' };
     mocks.apiFetch.mockResolvedValueOnce(Response.json({ scope: 'all', executions: [execution] }));
     useSidebarProjectionStore.setState({ rows: [] });
     await act(async () => root.render(<Harness threadId="unindexed-current" connected={false} />));
-    expect(mocks.apiFetch).toHaveBeenCalledWith('/api/executions/active?scope=all', {
-      signal: expect.any(AbortSignal),
-    });
+    expect(mocks.apiFetch).toHaveBeenCalledWith(
+      '/api/executions/active?scope=all',
+      {
+        signal: expect.any(AbortSignal),
+      },
+      { afterCurrentGet: true },
+    );
     expect(useActiveExecutionStore.getState()).toMatchObject({
       projectPath: null,
       scope: 'all',
@@ -135,9 +189,13 @@ describe('F295 canonical execution hydration', () => {
     await act(async () => {
       root.render(<Harness threadId="thread-a" connected={false} />);
     });
-    expect(mocks.apiFetch).toHaveBeenLastCalledWith('/api/executions/active?scope=all', {
-      signal: expect.any(AbortSignal),
-    });
+    expect(mocks.apiFetch).toHaveBeenLastCalledWith(
+      '/api/executions/active?scope=all',
+      {
+        signal: expect.any(AbortSignal),
+      },
+      { afterCurrentGet: true },
+    );
 
     await act(async () => {
       root.render(<Harness threadId="thread-a" connected />);
@@ -152,9 +210,13 @@ describe('F295 canonical execution hydration', () => {
     await act(async () => {
       root.render(<Harness threadId="thread-b" connected />);
     });
-    expect(mocks.apiFetch).toHaveBeenLastCalledWith('/api/executions/active?scope=all', {
-      signal: expect.any(AbortSignal),
-    });
+    expect(mocks.apiFetch).toHaveBeenLastCalledWith(
+      '/api/executions/active?scope=all',
+      {
+        signal: expect.any(AbortSignal),
+      },
+      { afterCurrentGet: true },
+    );
   });
 
   it('keeps one all-project request in flight across navigation and uses the new anchor on reconnect', async () => {
@@ -329,9 +391,10 @@ describe('F295 canonical execution hydration', () => {
       executions,
     });
 
-    await Promise.all(executions.map((execution) => cancelProjectedExecution(execution)));
+    await cancelProjectedExecutions(executions);
 
     const cancels = mocks.apiFetch.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(mocks.apiFetch.mock.calls.filter(([url]) => url === '/api/executions/active?scope=all')).toHaveLength(1);
     expect(cancels).toEqual(
       ['codex-astra', 'fable5'].map((catId) => [
         '/api/threads/thread-a/executions/live/inv-exact/cancel',
@@ -342,6 +405,31 @@ describe('F295 canonical execution hydration', () => {
         },
       ]),
     );
+  });
+
+  it('still refreshes accepted targets when another member rejects Stop', async () => {
+    const execution = liveExecution();
+    const another: ActiveExecutionProjection = {
+      ...execution,
+      catId: 'opus',
+      cancelability: {
+        state: 'cancelable',
+        target: { kind: 'live_invocation', catId: 'opus', executionId: 'inv-exact', threadId: 'thread-a' },
+      },
+    };
+    const store = useActiveExecutionStore.getState();
+    store.applySnapshot('thread-a', store.beginHydration('thread-a', null), {
+      scope: 'all',
+      executions: [execution, another],
+    });
+    mocks.apiFetch
+      .mockResolvedValueOnce(Response.json({ cancelled: true }, { status: 202 }))
+      .mockResolvedValueOnce(Response.json({ error: 'rejected' }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ scope: 'all', executions: [another] }));
+    await expect(cancelProjectedExecutions([execution, another])).rejects.toThrow('rejected');
+    expect(Object.values(useActiveExecutionStore.getState().executionsByKey)).toEqual([another]);
+    expect(useActiveExecutionStore.getState().cancelPendingByKey).toEqual({});
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(3);
   });
 
   it('releases cancelPendingByKey after a 202 pending cancel so a still-active command can be stopped again', async () => {

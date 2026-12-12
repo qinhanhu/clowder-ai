@@ -62,9 +62,10 @@ export async function refreshActiveExecutionProjection(
   const store = useActiveExecutionStore.getState();
   const requestVersion = store.beginHydration(anchorThreadId, projectPath);
   try {
-    const response = await apiFetch(activeExecutionResource(), {
-      signal,
-    });
+    // A lifecycle event or Stop receipt can arrive during a pre-mutation poll.
+    // Join the client's single trailing GET so the newest store version never
+    // publishes a snapshot that predates the event.
+    const response = await apiFetch(activeExecutionResource(), { signal }, { afterCurrentGet: true });
     if (!response.ok) throw new Error(`Execution hydration failed (${response.status})`);
     const body = (await response.json()) as ActiveExecutionListResponse;
     const previous = useActiveExecutionStore.getState();
@@ -102,10 +103,10 @@ async function deleteHold(taskId: string, owner: { threadId: string; catId: stri
   });
 }
 
-export async function cancelProjectedExecution(
+async function requestCancellation(
   execution: ActiveExecutionProjection,
-  withFeedback = false,
-): Promise<void> {
+  withFeedback: boolean,
+): Promise<'pending' | 'settled' | undefined> {
   if (execution.cancelability.state !== 'cancelable') {
     throw new Error('This execution is not cancelable');
   }
@@ -118,17 +119,38 @@ export async function cancelProjectedExecution(
         ? await postLiveExecutionCancel(target, execution.phase === 'preparing')
         : await deleteHold(target.taskId, execution, withFeedback);
     await requireCancelConvergence(response, target.kind === 'live_invocation' ? target.threadId : undefined);
-    if (response.status !== 202) useActiveExecutionStore.getState().settleCancellation(execution);
-    const { anchorThreadId, projectPath } = useActiveExecutionStore.getState();
-    try {
-      if (anchorThreadId) await refreshActiveExecutionProjection(anchorThreadId, projectPath);
-    } finally {
-      if (response.status === 202) useActiveExecutionStore.getState().releaseCancellation(execution);
-    }
+    if (response.status === 202) return 'pending';
+    useActiveExecutionStore.getState().settleCancellation(execution);
+    return 'settled';
   } catch (error) {
     useActiveExecutionStore.getState().releaseCancellation(execution);
     throw error;
   }
+}
+
+/** Stop each exact slot in parallel and reconcile successful requests with one fresh read. */
+export async function cancelProjectedExecutions(
+  executions: readonly ActiveExecutionProjection[],
+  withFeedback = false,
+): Promise<void> {
+  const results = await Promise.allSettled(executions.map((execution) => requestCancellation(execution, withFeedback)));
+  const { anchorThreadId, projectPath } = useActiveExecutionStore.getState();
+  try {
+    if (anchorThreadId && results.some((result) => result.status === 'fulfilled' && result.value))
+      await refreshActiveExecutionProjection(anchorThreadId, projectPath);
+  } finally {
+    executions.forEach((execution, index) => {
+      const receipt = results[index];
+      if (receipt?.status === 'fulfilled' && receipt.value === 'pending')
+        useActiveExecutionStore.getState().releaseCancellation(execution);
+    });
+  }
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
+}
+
+export function cancelProjectedExecution(execution: ActiveExecutionProjection, withFeedback = false): Promise<void> {
+  return cancelProjectedExecutions([execution], withFeedback);
 }
 
 /**
@@ -185,16 +207,21 @@ export function useActiveExecutionProjection(
 
   const current = useRef({ anchorThreadId, projectPath });
   current.current = { anchorThreadId, projectPath };
+  const wasConnected = useRef(socketConnected);
   useLayoutEffect(() => {
     if (!needed) return;
     const controller = new AbortController();
+    let polling = false;
     const refresh = () => {
-      if (!document.hidden)
-        void refreshActiveExecutionProjection(
-          current.current.anchorThreadId,
-          current.current.projectPath,
-          controller.signal,
-        );
+      if (document.hidden || polling) return;
+      polling = true;
+      void refreshActiveExecutionProjection(
+        current.current.anchorThreadId,
+        current.current.projectPath,
+        controller.signal,
+      ).finally(() => {
+        polling = false;
+      });
     };
     refresh();
     const interval = window.setInterval(refresh, ACTIVE_EXECUTION_REFRESH_MS);
@@ -212,7 +239,9 @@ export function useActiveExecutionProjection(
   }, [needed]);
 
   useEffect(() => {
-    if (!needed || socketConnected !== true) return;
+    const reconnected = socketConnected === true && wasConnected.current !== true;
+    wasConnected.current = socketConnected;
+    if (!needed || !reconnected) return;
     const controller = new AbortController();
     void refreshActiveExecutionProjection(
       current.current.anchorThreadId,
