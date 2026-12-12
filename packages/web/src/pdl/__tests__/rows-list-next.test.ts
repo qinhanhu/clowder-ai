@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+
+const { JSDOM } = createRequire(import.meta.url)('jsdom');
 
 /* 「全部作品」按已知文件名查找：检索词存在时，data-list-next 尾标不许在视口附近自动扫页
    （输入只筛已加载页，零匹配时尾标一直可见，nearView + 滚轮会让它把目录一路读下去），
@@ -39,6 +42,8 @@ function rowsContext() {
   });
   runInContext(readFileSync('public/pdl/library/rows.js', 'utf8'), sandbox);
   const ctx = sandbox as {
+    STREAM_OLDER: { load: (done: (loaded: boolean) => void) => void };
+    streamOlderRead(element: Element, near: boolean): void;
     listNextHtml(declaration: Record<string, unknown>): string;
     listNextTail(key: string, options: Record<string, unknown>): string;
     listNextRead(element: { dataset: { listNext: string }; checkVisibility(): boolean }, near: boolean): void;
@@ -46,6 +51,59 @@ function rowsContext() {
   };
   return { ctx, fired };
 }
+
+describe('automatic chat history paging', () => {
+  it('waits for a fresh approach after failure and ignores a former first row when history arrives', () => {
+    const { ctx } = rowsContext();
+    const dom = new JSDOM(
+      '<div id="stream"><div data-own="stream" data-stream="chat"><div id="head"></div></div></div>',
+    );
+    try {
+      const doc: Document = dom.window.document;
+      const head = Object.assign(doc.getElementById('head')!, { __near: true });
+      const reads: Array<(loaded: boolean) => void> = [];
+      ctx.STREAM_OLDER.load = (done) => {
+        reads.push(done);
+      };
+      ctx.streamOlderRead(head, true);
+      ctx.streamOlderRead(head, true);
+      expect(reads).toHaveLength(1);
+      reads[0](false);
+      expect(reads).toHaveLength(1);
+      ctx.streamOlderRead(head, false);
+      ctx.streamOlderRead(head, true);
+      expect(reads).toHaveLength(2);
+      const earlier = doc.createElement('div');
+      head.before(earlier);
+      reads[1](true);
+      ctx.streamOlderRead(head, true);
+      expect(reads).toHaveLength(2);
+      ctx.streamOlderRead(earlier, true);
+      expect(reads).toHaveLength(3);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('does not page the current conversation for a loading placeholder or playback row', () => {
+    const { ctx } = rowsContext();
+    const dom = new JSDOM(
+      '<div id="stream"><div data-own="stream" data-stream="chat"><div data-units-held></div></div></div>' +
+        '<div data-own="stream" data-stream="theater"><div id="replay"></div></div>',
+    );
+    try {
+      let reads = 0;
+      ctx.STREAM_OLDER.load = () => {
+        reads++;
+      };
+      ctx.streamOlderRead(dom.window.document.querySelector('[data-units-held]'), true);
+      ctx.streamOlderRead(dom.window.document.getElementById('replay'), true);
+      expect(reads).toBe(0);
+    } finally {
+      dom.window.close();
+    }
+  });
+});
 
 describe('list-next tail auto-advance', () => {
   it('suppresses the near-view read while a filename search is active', () => {
