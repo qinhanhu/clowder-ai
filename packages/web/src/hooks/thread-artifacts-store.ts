@@ -1,6 +1,7 @@
 import { projectThreadWorks, type ThreadArtifactDTO, type ThreadArtifactsResponse } from '@cat-cafe/shared';
 import { apiFetch } from '../utils/api-client';
 import { refreshMissingPrTitles } from './background-pr-titles';
+import { subscribeToWorksSource } from './works-source-invalidation';
 
 const entries = new Map<string, ReturnType<typeof createEntry>>();
 export function threadArtifactsEntry(key: string, threadId: string | undefined, view?: 'works') {
@@ -22,6 +23,7 @@ function createEntry(key: string, threadId: string | undefined, view?: 'works') 
   };
   const listeners = new Set<() => void>();
   let activeListeners = 0;
+  let unsubscribeSource: (() => void) | undefined;
   let titleLifetime: AbortController | undefined;
   let controller: AbortController | undefined;
   let scheduled = false;
@@ -104,7 +106,9 @@ function createEntry(key: string, threadId: string | undefined, view?: 'works') 
       listeners.add(listener);
       if (active) {
         activeListeners++;
-        if (activeListeners === 1 && !controller) refetch();
+        // A same-turn sibling handoff retains the existing subscription and any pending refresh.
+        if (activeListeners === 1 && !controller && !unsubscribeSource) refetch();
+        if (threadId && view === 'works') unsubscribeSource ??= subscribeToWorksSource(threadId, refetch);
       }
       return () => {
         listeners.delete(listener);
@@ -112,6 +116,8 @@ function createEntry(key: string, threadId: string | undefined, view?: 'works') 
         // StrictMode resubscribes in the same turn; one consumer leaving cannot cancel siblings.
         queueMicrotask(() => {
           if (activeListeners) return;
+          unsubscribeSource?.();
+          unsubscribeSource = undefined;
           controller?.abort();
           controller = undefined;
           titleLifetime?.abort();

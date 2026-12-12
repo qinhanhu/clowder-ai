@@ -34,6 +34,7 @@ afterEach(() => {
 });
 
 it('retains the shared thread snapshot, cancels only after the last active consumer, and drops late results', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   let panel: ReturnType<typeof useThreadArtifacts> | undefined;
   function Panel({ active }: { active: boolean }) {
     panel = useThreadArtifacts('bound-thread', 'works', active);
@@ -71,6 +72,7 @@ it('retains the shared thread snapshot, cancels only after the last active consu
   );
   await act(async () => {
     invalidate('bound-thread');
+    await vi.advanceTimersByTimeAsync(150);
   });
   const signal = fetch.mock.calls[1][1].signal as AbortSignal;
   await render(false, true);
@@ -78,6 +80,7 @@ it('retains the shared thread snapshot, cancels only after the last active consu
   await act(async () => {
     finish(page('sibling'));
   });
+  expect(fetch).toHaveBeenCalledTimes(2);
   expect(panel?.artifacts[0]?.name).toBe('sibling');
 
   fetch.mockImplementationOnce(
@@ -88,6 +91,7 @@ it('retains the shared thread snapshot, cancels only after the last active consu
   );
   await act(async () => {
     invalidate('bound-thread');
+    await vi.advanceTimersByTimeAsync(150);
   });
   const lastSignal = fetch.mock.calls[2][1].signal as AbortSignal;
   await render(false);
@@ -95,6 +99,7 @@ it('retains the shared thread snapshot, cancels only after the last active consu
   await act(async () => {
     invalidate('bound-thread');
     panel?.refetch();
+    await vi.advanceTimersByTimeAsync(150);
   });
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(panel?.artifacts[0]?.name).toBe('sibling');
@@ -106,6 +111,45 @@ it('retains the shared thread snapshot, cancels only after the last active consu
   });
   expect(fetch).toHaveBeenCalledTimes(4);
   expect(panel?.artifacts[0]?.name).toBe('resumed');
+});
+
+it('keeps a pending activity read through a sibling handoff but cancels it on a full pause', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  fetch.mockImplementation(async () => page('retained'));
+  function Panel({ active }: { active: boolean }) {
+    useThreadArtifacts('handoff-thread', 'works', active);
+    return null;
+  }
+  const render = (first: boolean, second: boolean) =>
+    act(async () =>
+      root.render(
+        <>
+          <Panel active={first} />
+          <Panel active={second} />
+        </>,
+      ),
+    );
+  const progress = () =>
+    act(async () => {
+      invalidate('handoff-thread');
+      await vi.advanceTimersByTimeAsync(80);
+    });
+  await render(true, false);
+  await progress();
+  await render(false, true);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(70);
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
+
+  await progress();
+  await render(false, false);
+  await render(true, true);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(200);
+  });
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 it('retries a PR title canceled when the last visible thread owner hides', async () => {
