@@ -286,15 +286,21 @@ export function useMessageSourceBindings(data: ChatData, needed: boolean | numbe
     const sameScope = previous?.scope === scope && [...previous.messageIds].every((id) => messageIds.has(id));
     const reads = sameScope ? previous.entries : new Map<string, { version: string; result: Promise<Generation> }>();
     generationReads.current = { scope, entries: reads, messageIds };
-    const clearSources = !sameScope && Object.keys(records.current.generations).length > 0;
+    const previousGenerations = Object.entries(records.current.generations);
+    const retained = sameScope
+      ? previousGenerations.filter(
+          ([mid]) => generationVersions.has(mid) && reads.get(mid)?.version === generationVersions.get(mid),
+        )
+      : [];
+    const clearSources = retained.length < previousGenerations.length;
     records.current = {
       ...records.current,
       evidence: {},
       works: {},
-      generations: sameScope
-        ? Object.fromEntries(Object.entries(records.current.generations).filter(([mid]) => generationVersions.has(mid)))
-        : {},
+      generations: Object.fromEntries(retained),
     };
+    // Keep the published snapshot immutable and merge new notices once per read.
+    const generations = { ...records.current.generations };
     failure.current = null;
     if (clearSources) changed((n) => n + 1);
     const readSource = async (source: (typeof sources)[number]) => {
@@ -313,6 +319,7 @@ export function useMessageSourceBindings(data: ChatData, needed: boolean | numbe
         return;
       }
       if (source.kind === 'generation') {
+        if (Object.hasOwn(generations, source.mid)) return;
         const version = generationVersions.get(source.mid)!;
         let entry = reads.get(source.mid);
         if (entry?.version !== version) {
@@ -331,12 +338,7 @@ export function useMessageSourceBindings(data: ChatData, needed: boolean | numbe
           reads.set(source.mid, entry);
         }
         // An effect invalidated by unrelated activity and its replacement share the same read.
-        const result = await entry.result;
-        if (active)
-          records.current = {
-            ...records.current,
-            generations: { ...records.current.generations!, [source.mid]: result },
-          };
+        generations[source.mid] = await entry.result;
         return;
       }
       if (source.kind === 'evidence') {
@@ -377,26 +379,26 @@ export function useMessageSourceBindings(data: ChatData, needed: boolean | numbe
     };
     const pending = sources.values();
     const readSources = () => {
+      let firstError: unknown = null;
       void Promise.all(
         Array.from({ length: Math.min(4, sources.length) }, async () => {
           while (active && !signal.aborted) {
             const next = pending.next();
             if (next.done) return;
-            await readSource(next.value);
+            try {
+              await readSource(next.value);
+            } catch (error) {
+              // One unavailable source must not strand the remaining messages or erase valid cards.
+              firstError ??= error;
+            }
           }
         }),
-      ).then(
-        () => {
-          if (active) changed((n) => n + 1);
-        },
-        (error) => {
-          if (active) {
-            records.current = { ...records.current, evidence: {}, works: {} };
-            failure.current = error;
-            changed((n) => n + 1);
-          }
-        },
-      );
+      ).then(() => {
+        if (!active || signal.aborted) return;
+        records.current = { ...records.current, generations };
+        failure.current = firstError;
+        changed((n) => n + 1);
+      });
     };
     const frame = sources.length > 4 ? requestAnimationFrame(readSources) : undefined;
     if (frame === undefined) readSources();
