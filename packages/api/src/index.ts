@@ -2577,6 +2577,12 @@ async function initializeApi(
     ownedWaitStatusReader,
     resolveTrustedImagePath: async (hmrId) => trustedImagePathResolver(hmrId),
     resolveInvocationPluginMcpView: () => pluginRuntime.supervisor.resolveMemberMcpView(),
+    waitForMemberRecovery: (targets, signal) => {
+      const pluginIds = new Set(
+        targets.flatMap((id) => registeredSessionServices.get(id)?.implementationPluginId ?? []),
+      );
+      return pluginRuntime.lifecycle.waitForRestartResumes(pluginIds, signal);
+    },
 
     agentRegistry,
     registry,

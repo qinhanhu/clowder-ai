@@ -454,6 +454,7 @@ export interface AgentRouterOptions {
   resolveInvocationPluginMcpView?: import('../invocation/invoke-single-cat.js').InvocationDeps['resolveInvocationPluginMcpView'];
   agentRegistry: AgentRegistry;
   refreshServices?: () => Promise<void>;
+  waitForMemberRecovery?: (targets: readonly CatId[], signal?: AbortSignal) => Promise<void>;
   registry: InvocationRegistry;
   messageStore: IMessageStore;
   /** F045 Gap #4: Redis-backed task progress snapshots */
@@ -558,6 +559,7 @@ export class AgentRouter {
   addressedPlugins?: AgentRouterOptions['addressedPlugins'];
   private readonly services: Record<string, AgentService>;
   private readonly refreshServices?: AgentRouterOptions['refreshServices'];
+  private readonly waitForMemberRecovery?: AgentRouterOptions['waitForMemberRecovery'];
   private readonly unavailableServices = new Map<string, AgentRegistrationFailure>();
   private registry: InvocationRegistry;
   private readonly conciergeMessageSearch?: RouteStrategyDeps['conciergeMessageSearch'];
@@ -653,6 +655,7 @@ export class AgentRouter {
     this.addressedPlugins = options.addressedPlugins;
     this.services = {};
     this.refreshServices = options.refreshServices;
+    this.waitForMemberRecovery = options.waitForMemberRecovery;
     this.speechMentionRe = /$^/;
     this.rebuildRuntimeCaches(options.agentRegistry);
 
@@ -1530,6 +1533,7 @@ export class AgentRouter {
     const { targetCats, intent } = await this.resolveTargetsAndIntent(message, resolvedThreadId, {
       persist: true,
     });
+    if (this.waitForMemberRecovery) await this.waitForMemberRecovery(targetCats, signal);
     const strategy = intent.intent === 'ideate' && targetCats.length > 1 ? 'parallel' : 'serial';
     const cleanMessage = appendContextAttachmentsToPrompt(stripIntentTags(message), contentBlocks);
 
@@ -1623,6 +1627,7 @@ export class AgentRouter {
     intent: IntentResult,
     options: RouteExecutionOptions,
   ): AsyncIterable<AgentMessage> {
+    if (this.waitForMemberRecovery) await this.waitForMemberRecovery(targetCats, options.signal);
     const admitted = this.resolveAdmissionTargets(targetCats);
     if (admitted.length !== targetCats.length) {
       yield {

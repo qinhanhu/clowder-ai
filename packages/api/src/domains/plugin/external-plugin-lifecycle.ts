@@ -57,23 +57,45 @@ function assertRevision(instance: PluginInstanceRecord, expectedRevision: number
   }
 }
 
+async function waitForRestartWork(work: PromiseLike<unknown>, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    void Promise.resolve(work)
+      .then(() => resolve(), reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 export class ExternalPluginLifecycleService {
   private readonly queue = new InstanceOperationQueue();
   private readonly now: () => number;
-  private restartRecoveryStopped = false;
-  private readonly pendingRestartResumes = new Set<Promise<void>>();
+  private readonly restartController = new AbortController();
+  private readonly pendingRestartResumes = new Map<Promise<void>, string>();
 
   constructor(private readonly options: ExternalPluginLifecycleServiceOptions) {
     this.now = options.now ?? Date.now;
   }
 
   cancelRestartRecovery(): void {
-    this.restartRecoveryStopped = true;
+    this.restartController.abort();
   }
 
   async drainRestartRecovery(): Promise<void> {
-    await Promise.all([...this.pendingRestartResumes]);
+    await Promise.all(this.pendingRestartResumes.keys());
   }
+
+  /** Do not pin a missing provider during its restart. Unrelated plugins never block a turn. */
+  async waitForRestartResumes(pluginIds: ReadonlySet<string>, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const pending = [...this.pendingRestartResumes].flatMap(([job, id]) => (pluginIds.has(id) ? [job] : []));
+    if (!pending.length) return;
+    const done = Promise.all(pending);
+    if (signal) await waitForRestartWork(done, signal);
+    else await done;
+  }
+
   prepare(instanceId: string, expectedRevision: number): Promise<PluginInstanceRecord> {
     return this.queue.run(instanceId, async () => {
       const current = await this.readCurrent(instanceId);
@@ -279,7 +301,7 @@ export class ExternalPluginLifecycleService {
   async recoverAfterRestart(
     options: ExternalPluginRestartRecoveryOptions = {},
   ): Promise<ExternalPluginRestartRecovery> {
-    if (this.restartRecoveryStopped) return { recoveredInstances: 0, resumeRequested: 0 };
+    if (this.restartController.signal.aborted) return { recoveredInstances: 0, resumeRequested: 0 };
     const recovery = await this.options.store.transaction(async (transaction) => {
       let recoveredInstances = 0;
       for (const instance of await transaction.instances.list(undefined, 'installed')) {
@@ -308,14 +330,14 @@ export class ExternalPluginLifecycleService {
       const gate = options.resumeGate?.(instance);
       if (gate === false) continue;
       resumeRequested += 1;
-      const resume = () => {
-        if (this.restartRecoveryStopped) return;
-        const pending = this.resumeAfterRestart(instance.pluginInstanceId).catch(() => undefined);
-        this.pendingRestartResumes.add(pending);
-        void pending.then(() => this.pendingRestartResumes.delete(pending));
+      const resume = async () => {
+        if (gate !== undefined) await waitForRestartWork(gate, this.restartController.signal);
+        if (!this.restartController.signal.aborted) await this.resumeAfterRestart(instance.pluginInstanceId);
       };
-      if (gate === undefined) void resume();
-      else void Promise.resolve(gate).then(resume, () => undefined);
+      // Register before the gate opens so admission sees the whole recovery window.
+      const pending = resume().catch(() => undefined);
+      this.pendingRestartResumes.set(pending, instance.pluginId);
+      void pending.then(() => this.pendingRestartResumes.delete(pending));
     }
     return {
       recoveredInstances: recovery.recoveredInstances,
@@ -327,7 +349,7 @@ export class ExternalPluginLifecycleService {
     return this.queue.run(instanceId, async () => {
       const current = await this.readCurrent(instanceId);
       if (
-        this.restartRecoveryStopped ||
+        this.restartController.signal.aborted ||
         current.configReadiness !== 'ready' ||
         current.activationState !== 'enabled' ||
         (current.runtimeState !== 'stopped' && current.runtimeState !== 'crashed')
@@ -339,7 +361,7 @@ export class ExternalPluginLifecycleService {
       } catch (error) {
         const failedAt = this.now();
         this.reportStartFailure(current, 'restart_resume', error, failedAt);
-        if (!this.restartRecoveryStopped) {
+        if (!this.restartController.signal.aborted) {
           await this.projectResumeFailure(instanceId, startFailureRecord(failedAt), isPluginStartupInterruption(error));
         }
       }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -135,6 +135,95 @@ test('materializes a verified builtin package with a closed, script-free npm dep
   const rootDir = materialized.rootDir;
   await materialized.release();
   await assert.rejects(stat(rootDir), (error) => error?.code === 'ENOENT');
+});
+
+test('catalog restarts reuse only verified npm downloads for the same archive, never a live dependency tree', async () => {
+  const packagesRoot = await mkdtemp(join(tmpdir(), 'builtin-npm-cache-'));
+  roots.push(packagesRoot);
+  const original = await archivedPackage();
+  const changed = await archivedPackage({ dependencies: { zod: '4.4.4' } });
+  for (const archive of [original, changed]) {
+    await publishPluginPackageArchive(packagesRoot, archive.digest, archive.bytes);
+  }
+  async function launch(archive, sourceKind = 'catalog') {
+    let install;
+    const materializer = new FilesystemBuiltinPluginPackageMaterializer({
+      packagesRoot,
+      installDependencies: async (input) => {
+        install = input;
+        await mkdir(join(input.cwd, 'node_modules', 'zod'), { recursive: true });
+      },
+    });
+    const tree = await materializer.resolve({
+      pluginInstanceId: 'pi_video',
+      pluginId: 'dev.clowder.video-analysis',
+      packageDigest: archive.digest,
+      sourceKind,
+    });
+    await tree.release();
+    return install;
+  }
+  const first = await launch(original);
+  const second = await launch(original);
+  const cache = first.env.npm_config_cache;
+  assert.equal(second.env.npm_config_cache, cache);
+  assert.equal(second.env.npm_config_prefer_offline, 'true');
+  assert.notEqual(first.cwd, second.cwd);
+  assert.notEqual(first.env.HOME, second.env.HOME);
+  assert.equal(second.env.npm_config_logs_dir.startsWith(second.env.HOME), true);
+  assert.equal((await stat(cache)).isDirectory(), true);
+  assert.notEqual((await launch(changed)).env.npm_config_cache, cache);
+  const local = await launch(original, 'git');
+  assert.ok(local.env.npm_config_cache.startsWith(local.cwd));
+
+  const alternate = `${cache}-alternate`;
+  await rename(cache, alternate);
+  await symlink(alternate, cache, 'junction');
+  const redirected = await launch(original);
+  assert.ok(redirected.env.npm_config_cache.startsWith(redirected.cwd));
+});
+
+test('a failed catalog cache verification gets one private retry, unrelated registry failures do not', async () => {
+  const packagesRoot = await mkdtemp(join(tmpdir(), 'builtin-npm-retry-'));
+  roots.push(packagesRoot);
+  const archive = await archivedPackage();
+  await publishPluginPackageArchive(packagesRoot, archive.digest, archive.bytes);
+  const cli = join(packagesRoot, 'npm-cli.cjs');
+  const record = join(packagesRoot, 'attempts');
+  const materializer = new FilesystemBuiltinPluginPackageMaterializer({ packagesRoot, npmBin: cli });
+  const input = {
+    pluginInstanceId: 'pi_video',
+    pluginId: 'dev.clowder.video-analysis',
+    packageDigest: archive.digest,
+    sourceKind: 'catalog',
+  };
+  async function fixture(code) {
+    await writeFile(
+      cli,
+      `const fs = require('node:fs');
+const cache = process.env.npm_config_cache;
+fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify([cache, process.cwd(), process.env.npm_config_ignore_scripts])+'\\n');
+if (!cache.startsWith(process.cwd())) {
+  console.error('npm error code ${code}');
+  process.exit(1);
+}
+fs.mkdirSync('node_modules/zod', { recursive: true });
+`,
+    );
+  }
+  await fixture('EINTEGRITY');
+  const tree = await materializer.resolve(input);
+  await tree.release();
+  await fixture('ENETUNREACH');
+  await assert.rejects(materializer.resolve(input), { code: 'DEPENDENCY_INSTALL_FAILED' });
+  const attempts = (await readFile(record, 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(attempts.length, 3);
+  assert.notEqual(attempts[0][0], attempts[1][0]);
+  assert.equal(attempts[1][0], join(attempts[1][1], '.npm-home', 'cache'));
+  assert.ok(attempts.every(([, , ignoreScripts]) => ignoreScripts === 'true'));
 });
 
 test('rejects non-registry dependency specs before invoking npm', async () => {

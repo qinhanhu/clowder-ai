@@ -74,6 +74,9 @@ export class RegisteredSessionAgentService implements AgentService {
   get implementationKey(): string {
     return sessionImplementationKey(this.input.ref);
   }
+  get implementationPluginId(): string | undefined {
+    return 'pluginId' in this.input.ref ? this.input.ref.pluginId : undefined;
+  }
   get usesSessionInstructions(): boolean {
     return this.input.registry.resolve(this.input.ref, { catId: this.input.catId })?.usesSessionInstructions === true;
   }

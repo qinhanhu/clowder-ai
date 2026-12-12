@@ -312,6 +312,40 @@ async function enabledBeforeRestart() {
   return fixture;
 }
 
+test('member admission waits only for its restarting plugin and cancellation does not stop recovery', async () => {
+  const started = deferred();
+  const ready = deferred();
+  let starts = 0;
+  const pluginId = 'official.agent-fixture';
+  const { lifecycle } = await harness({
+    pluginId,
+    start: async () => {
+      if (++starts === 1) return;
+      started.resolve();
+      await ready.promise;
+    },
+  });
+  await lifecycle.prepare('pi_official', 1);
+  await lifecycle.enable('pi_official', 2);
+  await lifecycle.recoverAfterRestart();
+  await started.promise;
+  await lifecycle.waitForRestartResumes(new Set(['unrelated']));
+  const controller = new AbortController();
+  const cancelled = lifecycle.waitForRestartResumes(new Set([pluginId]), controller.signal);
+  let resumed = false;
+  const admission = lifecycle.waitForRestartResumes(new Set([pluginId])).then(() => {
+    resumed = true;
+  });
+  controller.abort(new Error('cancel first turn'));
+  await assert.rejects(cancelled, /cancel first turn/);
+  assert.equal(resumed, false);
+  ready.resolve();
+  await admission;
+  assert.equal(resumed, true);
+  assert.equal(starts, 2);
+  await lifecycle.drainRestartRecovery();
+});
+
 test('restart recovery holds a gated instance before any runtime start until its gate opens', async () => {
   const { store, lifecycle, calls } = await enabledBeforeRestart();
   const hostListening = deferred();
@@ -325,13 +359,31 @@ test('restart recovery holds a gated instance before any runtime start until its
   });
   assert.deepEqual(recovery, { recoveredInstances: 1, resumeRequested: 1 });
   assert.deepEqual(gated, ['pi_official']);
+  let admitted = false;
+  const waiter = lifecycle.waitForRestartResumes(new Set(['official.feishu-meeting-intake'])).then(() => {
+    admitted = true;
+  });
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(admitted, false, 'the recovery must already be visible while its start gate is closed');
   assert.deepEqual(calls, [], 'a held instance must not start (or take any lease) before its gate opens');
   assert.equal((await store.snapshot()).instances[0].runtimeState, 'stopped');
 
   hostListening.resolve();
+  await waiter;
+  assert.equal(admitted, true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, ['start:pi_official']);
+});
+
+test('shutdown unblocks a pending restart gate without starting its plugin', async () => {
+  const { lifecycle, calls } = await enabledBeforeRestart();
+  const listening = deferred();
+  await lifecycle.recoverAfterRestart({ resumeGate: () => listening.promise });
+  lifecycle.cancelRestartRecovery();
+  await lifecycle.drainRestartRecovery();
+  listening.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, []);
 });
 
 test('restart recovery resumes an instance immediately when its gate is undefined', async () => {
