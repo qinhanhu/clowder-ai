@@ -803,6 +803,7 @@
     "copyLogin": "Copy sign-in command",
     "unsupported": "Unsupported",
     "needsConfig": "Configuration required",
+    "newMemberSetup": "Setup required for new members",
     "partialFailure": "Detection failed",
     "partialFailureCount": "{0} candidates failed detection",
     "readiness": {

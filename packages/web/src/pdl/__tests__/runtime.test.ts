@@ -11007,6 +11007,7 @@ describe('Agent Access detection readiness', () => {
       const clients = Array.from(w.document.querySelectorAll('[data-note="native-client"]') as NodeListOf<HTMLElement>);
       const blocked = clients.find((client) => client.textContent?.includes('Needs settings'));
       const setup = clients.find((client) => client.textContent?.includes('Installed pending setup'));
+      expect(setup?.textContent).toContain('新成员需配置');
       expect(setup?.querySelector(settingsAction)?.textContent).toBe('打开插件设置');
       expect(setup?.querySelector('[data-act="nativeCopyLogin"]')).toBeNull();
       const ready = clients.find((client) => client.textContent?.includes('Ready without action'));

@@ -2172,7 +2172,7 @@ function bindMembers() {
         label: runtime.label,
         state,
         selectable: runtime.selectable,
-        statusLabel: tc('nativeSetup.' + state),
+        statusLabel: tc('nativeSetup.' + (state === 'needsConfig' ? 'newMemberSetup' : state)),
         loginCommand: runtime.readiness?.loginCommand,
       };
     });
