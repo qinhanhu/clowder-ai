@@ -1318,6 +1318,9 @@ export function useSocket(
         });
     };
     resumeActiveConnection();
+    // An online event can arrive just after a failed probe. Reuse the same
+    // authenticated handshake immediately, keeping the watchdog as a fallback.
+    if (typeof window !== 'undefined') window.addEventListener('online', resumeActiveConnection);
     const connectionWatchdogTimer = setInterval(() => {
       resumeActiveConnection();
       // Confirmed rooms and exhausted/rejected joins remain a no-op.
@@ -1356,6 +1359,7 @@ export function useSocket(
       socket.off('content_modification_source_saved', onContentModificationSourceSaved);
       clearInterval(watchdogTimer);
       clearInterval(connectionWatchdogTimer);
+      if (typeof window !== 'undefined') window.removeEventListener('online', resumeActiveConnection);
       if (visibilityHandler) {
         document.removeEventListener('visibilitychange', visibilityHandler);
       }

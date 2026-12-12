@@ -264,13 +264,36 @@ describe('chat connection recovery without a page reload', () => {
     }
   });
 
+  it('resumes an active transport immediately on network return with one authenticated handshake', async () => {
+    mount(['thread-main', 'thread-split']);
+    const session = Promise.withResolvers<void>();
+    refreshApiSession.mockReturnValue(session.promise);
+    await act(async () => window.dispatchEvent(new Event('online')));
+    expect(refreshApiSession).not.toHaveBeenCalled();
+    loseAutomaticRetry();
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(refreshApiSession).toHaveBeenCalledTimes(1);
+    expect(socket.connect).not.toHaveBeenCalled();
+    await act(async () => session.resolve());
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+    expect(requestCatchUp).toHaveBeenCalledWith('thread-main');
+    expect(requestCatchUp).toHaveBeenCalledWith('thread-split');
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(refreshApiSession).toHaveBeenCalledTimes(1);
+  });
+
   it('does not reopen an intentionally disconnected or rejected socket', async () => {
     mount();
     loseAutomaticRetry();
     socket.active = false;
 
+    await act(async () => window.dispatchEvent(new Event('online')));
     await act(async () => vi.advanceTimersByTimeAsync(15_000));
 
+    expect(refreshApiSession).not.toHaveBeenCalled();
     expect(socket.connect).not.toHaveBeenCalled();
   });
 
