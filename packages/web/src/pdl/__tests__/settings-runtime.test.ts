@@ -322,6 +322,7 @@ it('switches the settings navigation and general controls between English and Ch
       w.eval(`CHANGES.sysPick({target:{dataset:{k:'lang'},value:${JSON.stringify(lang)}}})`);
       await w.__settled();
       expect(w.eval('VM.system().v.lang')).toBe(lang);
+      expect(w.document.documentElement.lang).toBe(lang === 'en' ? 'en' : 'zh-CN');
       expect(w.eval("tc('system.language')")).toBe(label);
       expect(w.eval("tc('env.title')")).toBe(heading);
       expect(w.eval("tc('accounts.title')")).toBe(accounts);

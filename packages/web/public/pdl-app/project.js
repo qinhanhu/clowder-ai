@@ -228,8 +228,12 @@ function bindProject() {
     });
   });
   S.sys = store.get('sys', { record: 'collapsed' });
-  S.lang = store.get('lang', 'zh');
-  CS.lang = S.lang === 'en' ? 'en' : 'zh';
+  function applyLanguage(value) {
+    S.lang = value === 'en' ? 'en' : 'zh';
+    CS.lang = S.lang;
+    document.documentElement.lang = S.lang === 'en' ? 'en' : 'zh-CN';
+  }
+  applyLanguage(store.get('lang', 'zh'));
   CS.recordExpanded = S.sys.record === 'expanded';
   S.lastPanel = 'home';
   S.wsQ = '';
@@ -467,8 +471,7 @@ function bindProject() {
       value = event.target.value;
     if (key === 'send') return chatAction('systemSend', { v: value });
     if (key === 'lang') {
-      S.lang = value === 'en' ? 'en' : 'zh';
-      CS.lang = S.lang;
+      applyLanguage(value);
       store.set('lang', S.lang);
       if (typeof pdlThemeRelocalize === 'function') {
         pdlThemeRelocalize();
