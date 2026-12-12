@@ -301,6 +301,56 @@ it('withdraws identity authority immediately and rejects an older in-flight read
   expect(app.vm().main.at[0].ctx).toMatchObject({ canWrite: true, expectedRevision: 4 });
 });
 
+it.each([
+  'next-owner',
+  null,
+])('drops pending rows and selections when the session changes to %s', async (ownerUserId) => {
+  const app = inbox();
+  await app.load();
+  app.read("CS.ib.open='mention';CS.ib.apPick={'proposal-mid':true}");
+  expect(app.read("inboxPendingCount('source')")).toBe(1);
+  app.set({ defer: true });
+  const pending = app.load();
+  const stale = app.page();
+  await app.events.get('session:changed')!({ ownerUserId });
+  app.finish(stale);
+  await pending;
+  expect(app.read("inboxPendingCount('source')")).toBe(0);
+  expect(app.read("VM.inboxPendingRows('source')")).toBeUndefined();
+  expect(app.read('BADGES.inbox()')).toBe('');
+  expect(app.read('CS.ib.apPick')).toEqual({});
+  expect(app.read('CS.ib.open')).toBeNull();
+  expect(app.vm()).toMatchObject({ displayOnly: true, main: { at: [], decide: [] }, undoReceipt: null });
+  app.set({ defer: false });
+  await app.load();
+  expect(app.vm().main.at).toEqual([]);
+  expect(app.read("inboxPendingCount('source')")).toBe(0);
+  if (ownerUserId) {
+    app.set({ owner: ownerUserId, revision: 9 });
+    await app.load();
+    expect(app.vm().main.at[0].ctx).toMatchObject({ canWrite: true, expectedRevision: 9 });
+    expect(app.read("inboxPendingCount('source')")).toBe(1);
+  }
+});
+
+it('leaves a newly selected batch untouched when a previous owner finishes late', async () => {
+  const app = inbox();
+  await app.load();
+  app.read("CS.ib.apPick={'proposal-mid':true}");
+  const done = Promise.withResolvers<boolean>();
+  app.action.mockImplementationOnce(() => done.promise);
+  const pending = app.read("A.cafeIbBatch({res:'accept'})");
+  expect(app.action).toHaveBeenCalledTimes(1);
+  await app.events.get('session:changed')!({ ownerUserId: 'new' });
+  app.set({ owner: 'new', revision: 2 });
+  await app.load();
+  app.read("CS.ib.apPick={'proposal-mid':true}");
+  done.resolve(true);
+  await pending;
+  expect(app.read('CS.ib.apPick')).toEqual({ 'proposal-mid': true });
+  expect(app.action).toHaveBeenCalledTimes(1);
+});
+
 it('does not grant write authority to a read from the previous session owner', async () => {
   const app = inbox();
   await app.load();

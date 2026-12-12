@@ -126,6 +126,7 @@ function bindInbox() {
   }
   async function load() {
     cancelActivityRead();
+    if (owner === null) return;
     started = true;
     waitingForSidebar = false;
     const ticket = ++sequence;
@@ -163,8 +164,13 @@ function bindInbox() {
       pages = decisions.status === 'fulfilled' ? decisions.value : null;
     if (
       pages &&
-      (owner === undefined || (pages[0].identity.ownerUserId === owner && pages[1].identity.ownerUserId === owner))
-    ) {
+      owner !== undefined &&
+      pages.some(function (page) {
+        return page?.identity?.ownerUserId !== owner;
+      })
+    )
+      return;
+    if (pages) {
       read = receiveProjectValue(read, pages[0], 'inbox', diff);
       handled = receiveProjectValue(handled, pages[1], 'inbox', diff);
       confirmed = true;
@@ -201,9 +207,20 @@ function bindInbox() {
   });
   api.on('session:changed', function (identity) {
     cancelActivityRead();
+    const previousOwner = read?.identity?.ownerUserId ?? owner;
     owner = identity && identity.ownerUserId;
     ++sequence;
     confirmed = false;
+    // Retain read-only rows on a same-owner refresh, never across owners or sign-out.
+    if (owner === null || (owner !== undefined && owner !== previousOwner)) {
+      read = handled = conciergeThread = lastHandling = null;
+      allDecisions = [];
+      confirmations = [];
+      CS.ib.apPick = {};
+      CS.ib.open = null;
+      CS.ib.page = 1;
+      if (rebuildPendingCounts()) navStale();
+    }
     chatDataRender();
     if (heldNeeded.has('inbox')) return loadDemanded();
   });
@@ -434,12 +451,14 @@ function bindInbox() {
   };
   A.cafeIbBatch = async function (d) {
     requireCurrent();
-    const ids = Object.keys(CS.ib.apPick).filter(function (id) {
-      return CS.ib.apPick[id];
+    const selection = CS.ib.apPick;
+    const ids = Object.keys(selection).filter(function (id) {
+      return selection[id];
     });
     for (const id of ids) {
       if ((await A.cafeIbDone({ id: id, res: d.res })) === false) return false;
-      delete CS.ib.apPick[id];
+      if (selection !== CS.ib.apPick) return false;
+      delete selection[id];
     }
     render(true);
   };
