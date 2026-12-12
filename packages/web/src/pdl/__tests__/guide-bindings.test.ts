@@ -19,7 +19,9 @@ it('plays the retained bundled collaboration script with the existing replay own
     ui = fixtureUi();
   const { result } = renderHook(() => useOwnerProjection('replay', useReplayBindings(undefined, true), { data, ui }));
   await act(() => result.current.action('guideOpen', { language: 'en' }));
-  expect(result.current.project().replayState).toMatchObject({ source: 'guide', at: 0, on: true, speed: '1' });
+  expect(result.current.project().replayState).toMatchObject({ source: 'guide', at: 0, on: false, speed: '1' });
+  await act(() => result.current.action('rpPlay', {}));
+  expect(result.current.project().replayState.on).toBe(true);
   expect(JSON.stringify(result.current.project().guide?.items)).toContain(getDemoEvents('en')[0].text);
   expect(result.current.project().guideActors['guide:architect']).toMatchObject({
     name: getDemoTeam('en').architect.name,
@@ -33,7 +35,9 @@ it('plays the retained bundled collaboration script with the existing replay own
   await act(() => result.current.action('rpSeek', { v: '8' }));
   expect(result.current.project().guide).toMatchObject({ preview: { message: { stage: 'final' } } });
   await act(() => result.current.action('guideOpen', { language: 'zh' }));
-  expect(result.current.project().replayState).toMatchObject({ at: 0, on: true });
+  expect(result.current.project().replayState).toMatchObject({ at: 0, on: false });
+  await act(() => result.current.action('rpPlay', {}));
+  expect(result.current.project().replayState.on).toBe(true);
   await act(() => result.current.action('replayClose', {}));
   expect(result.current.project().replayState.on).toBe(false);
   expect(fetchThreadReplayEvents).not.toHaveBeenCalled();

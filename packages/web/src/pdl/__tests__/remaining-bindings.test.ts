@@ -440,7 +440,10 @@ it('retries an unavailable replay using its opened owner thread', async () => {
   await waitFor(() => expect(result.current.project().theater.load).toBe('error'));
   await act(() => result.current.action('refresh', { k: 'replay' }));
   await waitFor(() => expect(result.current.project().theater.load).toBe(''));
-  expect(fetchThreadReplayEvents).toHaveBeenNthCalledWith(2, 'foreign-thread', { signal: expect.any(AbortSignal) });
+  expect(fetchThreadReplayEvents).toHaveBeenNthCalledWith(2, 'foreign-thread', {
+    signal: expect.any(AbortSignal),
+    onProgress: expect.any(Function),
+  });
   expect(result.current.project().theater.empty).toBe(true);
 });
 
@@ -470,5 +473,8 @@ it('projects partial replay with working controls and clears the warning after r
   expect(result.current.data.engine.state).toBe('playing');
   await act(() => result.current.action('refresh', { k: 'replay' }));
   await waitFor(() => expect(result.current.project().theater.partial).toBe(false));
-  expect(fetchThreadReplayEvents).toHaveBeenNthCalledWith(2, 'pdl-test', { signal: expect.any(AbortSignal) });
+  expect(fetchThreadReplayEvents).toHaveBeenNthCalledWith(2, 'pdl-test', {
+    signal: expect.any(AbortSignal),
+    onProgress: expect.any(Function),
+  });
 });

@@ -22,6 +22,8 @@ function fixture(
   const timers = new Map<number, { callback: () => void; delay: number }>();
   const calls: Record<string, number> = {};
   const registered: string[] = [];
+  const closed: string[] = [];
+  const forgotten: string[] = [];
   const anchors = new Set<string>();
   const views: Record<string, { type: string; route: string }> = {};
   const pages: Record<string, () => unknown> = {};
@@ -48,6 +50,11 @@ function fixture(
     ENT: {},
     ENGINE_PARTS: engine,
     PDL_VIEWS: views,
+    REGION_TABS: { main: {} },
+    rtClose: (region: string, key: string) => closed.push(`${region}/${key}`),
+    navForgetFrames: (retired: Set<string>) => forgotten.push(...retired),
+    navHash() {},
+    navStale() {},
     SET_AFTER: {},
     PDL_PLUGINS: [],
     PDL_REPLACES: {},
@@ -117,6 +124,8 @@ function fixture(
     calls,
     fragment: (id: string) => engine.pluginLoad?.(id),
     registered,
+    closed,
+    forgotten,
     anchors,
     pages,
     panels,
@@ -258,6 +267,8 @@ it.each(['disable', 'uninstall'])('clears indexes, anchors, frames and pending r
   await f.refresh();
 
   expect(f.anchors.has('healthy')).toBe(false);
+  expect(f.closed).toContain('main/plugin:healthy/panel');
+  expect(f.forgotten).toEqual(expect.arrayContaining(['node:plugin:healthy/panel', 'fixture-healthy']));
   expect(f.pages['fixture-healthy']).toBeUndefined();
   expect(f.panels['plugin:healthy/panel']).toBeUndefined();
   expect(f.timers.size).toBe(0);

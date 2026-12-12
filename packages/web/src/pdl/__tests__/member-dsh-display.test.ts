@@ -8,6 +8,9 @@ import { expect, it, vi } from 'vitest';
  * a shared Desktop/tool default never becomes a member value; the stored route stays the raw tuple.
  */
 
+const projections = createContext({});
+runInContext(readFileSync('public/pdl-app/owner-projections.js', 'utf8'), projections);
+
 const DSH_ID = 'cat-4nrchd4b';
 const DSH_COMMAND = 'G:\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd';
 const DSH_ARGS = ['--profile', 'acp', '--patch', 'member.patch.yml'];
@@ -285,6 +288,7 @@ function boot({
     pcfRaw: () => '',
     pdlView: () => ({}),
     projectTeam: () => settings,
+    projectMemberModelLabel: projections.projectMemberModelLabel,
     projectMemberAvailability: () => 'available',
     placementData: () => ({ hooks: null, hooksError: '', connections: {}, runtimes: settings.runtimes }),
     memberLoad: () => '',

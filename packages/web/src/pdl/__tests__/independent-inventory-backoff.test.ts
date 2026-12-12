@@ -38,6 +38,7 @@ function fixture(
     ENT: {},
     ENGINE_PARTS: {},
     PDL_VIEWS: {},
+    navStale() {},
     SET_AFTER: {},
     PDL_PLUGINS: [],
     PDL_REPLACES: {},

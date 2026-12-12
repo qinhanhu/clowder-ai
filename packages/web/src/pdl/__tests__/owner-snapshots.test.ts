@@ -107,7 +107,7 @@ function signals() {
   return { before, after, rows: 'read.articles', id: 'a', expected: 'after' };
 }
 function ops() {
-  const key = JSON.stringify(['daemon', 'overview', '', '', 7, data.threadId, undefined, 'chat', 1]);
+  const key = JSON.stringify(['daemon', 'overview', '', '', 7, '', undefined, 'chat', 1]);
   const before = {
     ...ownerData().ops,
     read: {
