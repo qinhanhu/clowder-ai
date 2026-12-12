@@ -4798,6 +4798,7 @@ describe('unmodified runtime and project chat bindings', () => {
       forward.click();
       await w.__settled();
       expect(ui.modal).toMatchObject({ kind: 'forward', messageIds: ['reply-1'], selectionItems: [quote] });
+      expect(w.eval('VM.chatModal().title')).toBe('转发选中的文字');
       ui.modal!.to = 'other';
       ui.modal!.cats = ['codex'];
       await w.eval('FORMS.cafeModal()');
@@ -8473,6 +8474,7 @@ describe('unmodified runtime and project chat bindings', () => {
       ui.picked['reply-1'] = { text: true, blocks: {} };
       push();
       runInContext("A.modal({v:'forward',id:'multi'})", dom.getInternalVMContext());
+      expect(w.eval('VM.chatModal().title')).toBe('转发选中的 1 条消息');
       expect(w.document.querySelector('[data-pop="chat.modal"] .dialog-body')?.textContent).toContain('接收对话');
       expect(w.document.querySelector('form[data-form="cafeModal"] button[type="submit"]').disabled).toBe(true);
       const row = w.document.querySelector('[data-path="cs.modal.to"][data-v="target-thread"]');
@@ -8554,6 +8556,7 @@ describe('unmodified runtime and project chat bindings', () => {
         w.eval("A.modal({v:'forward',id:'msg',i:1})");
         await w.__settled();
         expect(ui.modal).not.toBeNull();
+        expect(w.eval('VM.chatModal().title')).toBe('转发这条消息');
         if (exit === 'cancel') w.document.querySelector('[data-act="close"][data-popup="chat.modal"]').click();
         else w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         await vi.waitFor(() => expect(ui.modal).toBeNull());

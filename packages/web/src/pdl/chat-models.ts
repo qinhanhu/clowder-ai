@@ -1337,12 +1337,18 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
       : null;
   };
   const modal = ui.modal?.kind === 'forward' ? ui.modal : null;
+  const forwardSource = () => {
+    if (modal?.id === 'multi') return 'multi';
+    const kind = modal?.selectionItems?.[0]?.kind;
+    if (kind === 'rich_block') return 'block';
+    return kind === 'quote' || kind === 'cli_quote' ? 'sel' : 'msg';
+  };
   return {
     get chatModal() {
       return modal
         ? {
             data: {
-              source: data.threadId,
+              source: forwardSource(),
               n: modal.messageIds?.length ?? 0,
               threads: data.threads
                 .filter((t) => t.id !== data.threadId && !t.deletedAt)
