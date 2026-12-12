@@ -16,6 +16,21 @@ afterEach(async () => {
   observeApiSessionOwner(null);
   vi.useRealTimers();
 });
+it('keeps the empty snapshot and review owners stable until the selected project changes', async () => {
+  const data = fixtureData();
+  data.threadId = 'default';
+  data.newProjectId = '/first';
+  const hook = renderHook(() => useRecentWorks(data, false));
+  const first = hook.result.current;
+  await act(hook.rerender);
+  expect(hook.result.current.data).toBe(first.data);
+  expect(hook.result.current.owners).toBe(first.owners);
+  data.newProjectId = '/second';
+  await act(hook.rerender);
+  expect(hook.result.current.data).toEqual({ projectId: '/second', load: 'loading', artifacts: [] });
+  expect(apiFetch).not.toHaveBeenCalled();
+});
+
 it.each([0, 61_000])('keeps its scoped snapshot on remount after %d ms and revalidates', async (age) => {
   vi.useFakeTimers();
   const data = fixtureData();
