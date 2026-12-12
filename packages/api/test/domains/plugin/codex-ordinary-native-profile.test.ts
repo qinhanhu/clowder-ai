@@ -14,6 +14,7 @@ import {
   codexExecutionAccountSnapshot,
   codexGatewayCredentialVersion,
 } from '../../../src/config/codex-execution-account.js';
+import { requiresOnlyCodexHooks } from '../../../src/config/codex-launch-config.js';
 import { describeCodexManagedLayout, prepareCodexManagedLayout } from '../../../src/config/codex-managed-layout.js';
 import { codexV2OAuthBindings } from '../../../src/config/native-accounts/codex-app-server-history-owner.js';
 import { createCodexAppServerTransport } from '../../../src/config/native-accounts/codex-app-server-session.js';
@@ -30,6 +31,29 @@ import { loadCodexFixturePackage, signedCodexAppServerArgs } from '../../helpers
 import { officialAgentArchiveFixture } from '../../helpers/official-agent-archive-fixture.js';
 
 const officialPackage = officialAgentArchiveFixture('official.agent-codex', 'codex-app-server');
+
+test('ordinary native Codex recognizes only an explicit hooks-on requirement with no other policy', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-native-requirements-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'requirements.toml');
+  assert.equal(requiresOnlyCodexHooks(file), undefined, 'absent policy is distinct from a present empty file');
+  await writeFile(file, '[features]\nhooks = true\n');
+  assert.equal(requiresOnlyCodexHooks(file), true);
+  for (const source of [
+    '',
+    '[features]\nhooks = false',
+    '[features]\nhooks = "true"',
+    '[features]\nhooks = true\nother = false',
+    'allowed_approval_policies = ["on-request"]\n[features]\nhooks = true',
+    '[features]\nhooks = true\n[other]',
+  ]) {
+    await writeFile(file, source);
+    assert.equal(requiresOnlyCodexHooks(file), false);
+  }
+  await writeFile(file, '[features');
+  assert.throws(() => requiresOnlyCodexHooks(file), /codex_managed_policy_unavailable/);
+  assert.throws(() => requiresOnlyCodexHooks(root), /codex_managed_policy_unavailable/);
+});
 
 test('freezes selected native profile coordinates without reading authentication bytes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codex-native-profile-'));
@@ -246,6 +270,12 @@ test('an ordinary saved UUID with no matching native account receipt never enter
   assert.deepEqual(operations, [], 'the Host launch plan does not duplicate the Worker inventory request');
   assert.deepEqual(mcpPlan.mcpPolicy, [{ name: 'cat-cafe-collab', approvalMode: 'approve', scopedGateway: true }]);
   const mcpArgs: string[] = await signedCodexAppServerArgs(t, mcpPlan);
+  assert.deepEqual(mcpPlan.nativeMcp, { legacy: false, definitions: [] });
+  assert.ok(
+    mcpArgs.some((arg, i) => arg === '--disable' && mcpArgs[i + 1] === 'apps'),
+    'the resolved member inventory excludes ambient account Apps even on a fresh native profile',
+  );
+  assert.ok(mcpArgs.includes('apps._default.default_tools_approval_mode="writes"'));
   assert.ok(mcpArgs.some((arg) => arg.includes('env_http_headers')));
   assert.ok(!mcpArgs.some((arg) => arg.includes(launchCredential)));
   assert.ok(mcpPlan.credentials.includes(launchCredential));

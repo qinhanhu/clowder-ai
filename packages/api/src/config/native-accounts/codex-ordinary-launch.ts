@@ -26,7 +26,7 @@ import { isCatAvailable } from '../cat-config-loader.js';
 import { finalizeCodexAccountEnvironment } from '../codex-account-environment.js';
 import { resolveCodexAccountLaunch } from '../codex-account-launch.js';
 import { readCodexLaunchProjection } from '../codex-launch-config.js';
-import { assertNoWindowsCodexManagedPolicies } from '../codex-managed-support.js';
+import { assertOrdinaryCodexPolicies } from '../codex-managed-support.js';
 import { admitCodexNativeRepl } from '../codex-native-repl-admission.js';
 import { codexV2OAuthBindings, isCodexAppServerNativeId } from './codex-app-server-history-owner.js';
 import { captureCodexOrdinaryNativeProfile } from './codex-ordinary-native-profile.js';
@@ -128,7 +128,7 @@ export async function canRecoverOrdinaryCodexHistory(record: SessionRecord, bind
   if (priorWorkspace && !pathsEqual(priorWorkspace, cwd)) return false;
   const projectRoot = await realpath(binding.projectRoot);
   if (record.hostExecutionBoundary && !pathsEqual(record.hostExecutionBoundary.projectRoot, projectRoot)) return false;
-  assertNoWindowsCodexManagedPolicies(profile.credentialHome);
+  assertOrdinaryCodexPolicies(profile.credentialHome);
   const key = ordinaryCodexScopeKey(record, record.id, projectRoot, cwd, profile.revision);
   return !(await codexV2OAuthBindings.inspect(key, record.cliSessionId));
 }
@@ -160,7 +160,7 @@ export async function readOrdinaryCodexScope(
   const inherited = { ...process.env, ...context.accountEnv };
   const profile = captureCodexOrdinaryNativeProfile(cwd, inherited);
   if (profile.revision !== ordinary.profile.revision) rejected('ordinary Codex login or native MCP scope changed');
-  assertNoWindowsCodexManagedPolicies(profile.credentialHome);
+  assertOrdinaryCodexPolicies(profile.credentialHome);
   const projectRoot = await realpath(launch.projectRoot);
   const key = ordinaryCodexScopeKey(
     { userId: job.execution.userId, threadId: job.execution.threadId, catId: launch.catId },
@@ -196,8 +196,10 @@ export async function planOrdinaryCodexProcess(
   const projection = readCodexLaunchProjection(profile.credentialHome, cwd, [], { nativeHome: inherited.HOME });
   if (profile.nativeMcpDefinitionDigest !== projection.nativeMcpDefinitionDigest)
     rejected('ordinary Codex native MCP inventory changed');
+  // A resolved member inventory is exhaustive. Even an empty native profile can
+  // load ambient account Apps, which the signed worker will correctly reject.
   const nativeMcp =
-    profile.hasConfiguredMcp || legacy
+    profile.hasConfiguredMcp || legacy || mcp?.resolved
       ? { legacy: Boolean(legacy), definitions: projection.nativeMcpDefinitions }
       : undefined;
   if (
