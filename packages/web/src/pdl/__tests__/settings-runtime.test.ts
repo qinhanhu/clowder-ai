@@ -1933,6 +1933,7 @@ describe('r136 setting owners through copied views', () => {
       await w.__settled();
       expect(w.document.querySelector('[data-view="page.skills"]')?.textContent).toContain('Actual skill');
       expect(w.document.querySelector('[data-view="page.skills"]')?.textContent).toContain('缺少依赖 · 3 个 MCP');
+      expect.soft(w.eval('VM.skills().mount.n')).toBe(1);
       await w.eval("CHANGES.capProject({target:{value:'/workspace/fixture'}})");
       await w.__settled();
       await w.eval("A.setStatus({entity:'mcpCat',id:'mcp-one|codex',v:'false'})");
@@ -1949,6 +1950,7 @@ describe('r136 setting owners through copied views', () => {
       w.eval("go('skill-0')");
       await w.__settled();
       expect(w.document.querySelector('[data-view="page.skill"]')?.textContent).toContain('Owner skill');
+      expect.soft(w.eval('VM.skill().mounted')).toBe(1);
       expect(w.eval('VM.skill().issues.dep')).toEqual([
         {
           code: 'dep',
@@ -3270,7 +3272,9 @@ it('projects E/F capability health, mounts, drift and managed MCP access from ow
         ? { skills: [] }
         : name === '/api/mount-rules'
           ? { rules: mountRules }
-          : original(name, params),
+          : name === '/api/rules/skill/skill-one'
+            ? { path: 'skills/skill-one/SKILL.md', content: '# Owner skill' }
+            : original(name, params),
   );
   post.mockImplementation(async (_name, _params, body) => ({
     projectRoot: (body as { projectPath?: string }).projectPath || '/workspace/global',
@@ -3291,6 +3295,7 @@ it('projects E/F capability health, mounts, drift and managed MCP access from ow
       batchEnabled: true,
       readState: '',
       summary: { allMounted: false, registrationConsistent: true },
+      mount: { n: 1, scope: 'global' },
       sync: { projectCount: 1 },
       items: [
         {
@@ -3331,6 +3336,9 @@ it('projects E/F capability health, mounts, drift and managed MCP access from ow
     await w.eval("CHANGES.capProject({target:{value:'/workspace/fixture'}})");
     await w.__settled();
     expect(w.eval('VM.skills().items[0].mounts[0]')).toMatchObject({ name: 'codex', on: true, broken: true });
+    w.eval("go('skill-0')");
+    await w.__settled();
+    expect(w.eval('VM.skill().mounted')).toBe(0);
     expect(action.mock.calls.some(([name]) => name === 'capabilitySave')).toBe(false);
     expect(errors).not.toHaveBeenCalled();
   } finally {

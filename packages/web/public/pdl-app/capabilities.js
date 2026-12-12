@@ -218,6 +218,13 @@ function bindCapabilities() {
     }
     return fields;
   }
+  // The badges count the four standard locations. Custom paths are listed separately.
+  function standardMountCount(item) {
+    if (!rules) return 0;
+    return Object.entries(rules.mountPoints).filter(
+      ([name, rule]) => rule.enabled && (!item || (item.mounts && item.mounts[name])),
+    ).length;
+  }
   VM.skills = function () {
     const scope = scopeVM(),
       sync = syncVM('skill'),
@@ -249,7 +256,7 @@ function bindCapabilities() {
       cardsLoad: load,
       bad: null,
       mount: {
-        n: rules ? Object.values(rules.mounts || {}).filter(Boolean).length : 0,
+        n: standardMountCount(),
         scope: isDef() ? 'global' : 'project',
       },
     });
@@ -322,7 +329,7 @@ function bindCapabilities() {
       resetScope: item.hasOverride ? 'skill.' + item.id : '',
       path: skillDoc ? skillDoc.path : '',
       doc: { missing: !skillDoc, md: skillDoc && skillDoc.content },
-      mounted: rules ? Object.values(rules.mounts || {}).filter(Boolean).length : 0,
+      mounted: standardMountCount(item),
     };
   };
   async function toggle(item, enabled, mountPointId) {
