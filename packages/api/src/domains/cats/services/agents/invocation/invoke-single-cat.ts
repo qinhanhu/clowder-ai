@@ -1706,6 +1706,11 @@ async function* invokePreparedSingleCat(deps: InvocationDeps, params: Invocation
     : undefined;
   // A run without a caller signal (no Queue slot) can still be torn down only by its own end.
   const signal: AbortSignal = callerSignal ?? new AbortController().signal;
+  const isUserCancellation = (message: AgentMessage): boolean =>
+    message.type === 'done' &&
+    message.providerOutcome === 'cancelled' &&
+    (signal.reason === 'user_cancel' || signal.reason === 'cancel_all') &&
+    (message.errorCode === 'cancelled' || message.errorCode === signal.reason);
 
   log.info({ invocationId, catId, threadId, userId }, 'Created invocation');
 
@@ -5372,7 +5377,7 @@ async function* invokePreparedSingleCat(deps: InvocationDeps, params: Invocation
           terminalInterruptReason = cancelled ? 'aborted' : 'error';
         }
         if (out.type === 'done' && out.errorCode !== undefined) {
-          if (out.errorCode === 'INVOCATION_CANCELLED') {
+          if (out.errorCode === 'INVOCATION_CANCELLED' || isUserCancellation(out)) {
             hadProviderCancellation = true;
             terminalTaskProgressStatus = 'interrupted';
             terminalInterruptReason = 'aborted';
@@ -5887,12 +5892,13 @@ async function* invokePreparedSingleCat(deps: InvocationDeps, params: Invocation
         if (
           msg.providerTeardown === 'unconfirmed' &&
           msg.type === 'done' &&
-          msg.errorCode === 'session_contract_failed' &&
           windowsHostScope &&
-          !signal.aborted
+          ((!signal.aborted && msg.errorCode === 'session_contract_failed') ||
+            (windowsHostScope.hasSupervisedProcess && service.cancellationMode === 'drain' && isUserCancellation(msg)))
         ) {
-          // A closed Worker stream cannot start another provider. Let the normal
-          // finalizer verify this execution's Job before routing commits the failure.
+          // A native stream may throw its abort reason after the supervisor finished.
+          // Drain first, then let the finalizer verify every owned tree, including retries.
+          // An empty scope cannot override the adapter's unconfirmed cancellation.
           await closeActiveServiceIterator();
           if (unclosedServiceIterators.size === 0) msg = { ...msg, providerTeardown: undefined };
         }
@@ -6277,7 +6283,7 @@ async function* invokePreparedSingleCat(deps: InvocationDeps, params: Invocation
           msg.type === 'provider_signal' || msg.type === 'liveness_signal'
             ? { ...msg, type: 'system_info' as const }
             : msg;
-        const providerCancelled = msg.errorCode === 'INVOCATION_CANCELLED';
+        const providerCancelled = msg.errorCode === 'INVOCATION_CANCELLED' || isUserCancellation(msg);
         // Adapter-owned cancellation still needs its source's teardown verdict.
         if (msg.type === 'error' && signal.aborted && service.cancellationMode === 'drain') continue;
         if (msg.type === 'error')

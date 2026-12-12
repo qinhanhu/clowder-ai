@@ -60,8 +60,10 @@ test('Unix scope close never treats a supervisor exit or a sibling receipt as pr
   });
 
   const host = await scope.take();
+  assert.equal(scope.hasSupervisedProcess, false, 'an unused host is not a supervised launch');
   host.launch({ command: 'fixture', args: [], cwd: dataDir, env: {} });
   child.emit('exit', null, 'SIGKILL');
+  assert.equal(scope.hasSupervisedProcess, true);
   assert.equal(await scope.close(), false, 'supervisor exit is not provider cleanup');
 
   const recordTreeStopped = (pid: number) => {
