@@ -1555,6 +1555,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
           home: data.threadId === 'default',
           title: input?.admission?.title ?? ui.homeTitle ?? '',
           whisper: ui.whisper,
+          placeholderKey: data.composerOwnerPending ? 'session' : String(ui.whisper),
           history: data.historyEntries,
           value: data.input,
           locked: locked(),

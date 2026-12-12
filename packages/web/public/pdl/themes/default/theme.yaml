@@ -15406,7 +15406,7 @@ pdl:
                   placeholder:
                     t: chat.inputPlaceholder
                     args:
-                      - $.input.whisper
+                      - $.input.placeholderKey
                   value: $.input.value
                   input: cafeCompose
                   disabled: $.input.locked

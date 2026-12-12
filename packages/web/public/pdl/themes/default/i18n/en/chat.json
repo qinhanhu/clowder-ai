@@ -230,6 +230,11 @@
       "": "No project"
     },
     "memberName": "{0} {1}",
+    "inputPlaceholder": {
+      "session": "Checking your account. Drafts are temporarily hidden.",
+      "true": "Whisper",
+      "false": "Type a message"
+    },
     "inboxMeta": {
       "write": "Write permission · {0}",
       "thread": "New conversation · {0}",

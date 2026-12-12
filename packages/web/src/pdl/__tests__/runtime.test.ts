@@ -694,6 +694,32 @@ it.each([
   }
 });
 
+it('explains a hidden draft while the account is unconfirmed and restores the normal placeholder', async () => {
+  const { dom, w, data, push } = await boot(undefined, (data) => {
+    data.input = '';
+    data.connected = false;
+    data.composerOwnerPending = true;
+  });
+  const input = () => w.document.querySelector('#chat-input') as HTMLTextAreaElement;
+  try {
+    expect(input().disabled).toBe(true);
+    expect(input().placeholder).toContain('暂时隐藏草稿');
+    expect(input().value).toBe('');
+    data.composerOwnerPending = false;
+    push();
+    await w.__settled();
+    expect(input().placeholder).toBe('输入消息');
+    expect(input().disabled).toBe(false);
+    data.input = 'restored draft';
+    data.connected = true;
+    push();
+    await w.__settled();
+    expect(input().value).toBe('restored draft');
+  } finally {
+    dom.window.close();
+  }
+});
+
 it('dismisses the update notice for this document while keeping the chat read-only', async () => {
   const { dom, w, data, action, push } = await boot();
   const document: Document = w.document;
