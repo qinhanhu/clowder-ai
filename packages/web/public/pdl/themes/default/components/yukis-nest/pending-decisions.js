@@ -60,15 +60,14 @@ function copyMessageProjection(item, changes) {
   /* ==========================================================================
    * Yuki's Nest · Shim 02: Pending Decisions Bar, Tick & Cross-Page Jump
    * @layer: transitional-shim
-   * @direct-api: GET /api/concierge/work/decisions
+   * The bundled version projects the same paginated inbox snapshot as the sidebar.
    * @shim-until: T6 — 待 PR #2131 (V1) 与 C8 (.cafe-tick.wait 默认样式) 随运行宿主就位并实测通过后，
    *              与 skins/05-composer.css (.yn-pending-*) 一并退役删除。
    * ========================================================================== */
 
-  let decisionsByThread = Object.create(null);
+  const decisionLists = new WeakMap();
   let cursorByThread = Object.create(null);
   let jumpedByThread = Object.create(null);
-  let fetchInFlight = null;
 
   function bumpRevision() {
     if (!bundledThemeOwnsHooks()) return;
@@ -76,22 +75,6 @@ function copyMessageProjection(item, changes) {
       S.ynDecisionsRev = (S.ynDecisionsRev || 0) + 1;
     }
     if (typeof navStale === 'function') navStale();
-  }
-
-  function extractThreadId(r) {
-    if (!r || r.userMention) return '';
-    if (r.approval && r.approval.resolution && r.approval.resolution !== 'open') return '';
-    const nav = r.approval && r.approval.navigation;
-    return (
-      (r.originalApprovalCard && r.originalApprovalCard.cardRef && r.originalApprovalCard.cardRef.threadId) ||
-      (r.runtimeInteraction && r.runtimeInteraction.cardRef && r.runtimeInteraction.cardRef.threadId) ||
-      (r.choiceRequest && r.choiceRequest.cardRef && r.choiceRequest.cardRef.threadId) ||
-      (nav && nav.state === 'anchored'
-        ? (nav.approvalCardRef && nav.approvalCardRef.threadId) || (nav.originRef && nav.originRef.threadId) || ''
-        : nav && nav.state === 'legacy_unanchored'
-          ? nav.legacyThreadId || ''
-          : '')
-    );
   }
 
   function decisionCardRef(r) {
@@ -134,109 +117,20 @@ function copyMessageProjection(item, changes) {
     };
   }
 
-  function recordDecisionRow(map, r, tid) {
-    if (!tid || !r) return;
-    const list = map[tid] || (map[tid] = []);
-    const item = normalizeItem(r, tid);
-    const existingIdx = list.findIndex(function (x) {
-      return (x.decisionRef && x.decisionRef === item.decisionRef) || (x.mid && x.mid === item.mid && x.block === item.block);
-    });
-    if (existingIdx >= 0) {
-      list[existingIdx] = item;
-    } else {
-      list.push(item);
-      list.sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
-    }
-  }
-
-  if (typeof inboxDecisionThreadId === 'function') {
-    const origDecisionThreadId = inboxDecisionThreadId;
-    inboxDecisionThreadId = function (r) {
-      if (!bundledThemeOwnsHooks()) return origDecisionThreadId.apply(this, arguments);
-      const tid = origDecisionThreadId(r);
-      if (tid && r) {
-        const before = JSON.stringify(decisionsByThread[tid] || []);
-        recordDecisionRow(decisionsByThread, r, tid);
-        const after = JSON.stringify(decisionsByThread[tid] || []);
-        if (before !== after) bumpRevision();
-      }
-      return tid;
-    };
-  }
-
-  async function fetchAllDecisions() {
-    if (!bundledThemeOwnsHooks()) return decisionsByThread;
-    if (fetchInFlight) return fetchInFlight;
-    if (typeof api !== 'object' || !api || typeof api.get !== 'function') return decisionsByThread;
-    fetchInFlight = (async function () {
-      try {
-        const nextMap = Object.create(null);
-        for (let offset = 0; offset < 200; offset += 20) {
-          const pageData = await api.get('/api/concierge/work/decisions', {
-            view: 'unified',
-            includeUserMentions: 'true',
-            mentionPeriod: 'week',
-            limit: 20,
-            offset: offset,
-          });
-          if (!bundledThemeOwnsHooks()) return decisionsByThread;
-          if (!pageData || !Array.isArray(pageData.items)) break;
-          pageData.items.forEach(function (r) {
-            const tid = typeof inboxDecisionThreadId === 'function' ? inboxDecisionThreadId(r) : extractThreadId(r);
-            if (tid) recordDecisionRow(nextMap, r, tid);
-          });
-          if (!pageData.page || !pageData.page.hasMore || !pageData.items.length) break;
-        }
-        const changed = JSON.stringify(decisionsByThread) !== JSON.stringify(nextMap);
-        decisionsByThread = nextMap;
-        if (changed) {
-          bumpRevision();
-          if (typeof chatDataRender === 'function') chatDataRender();
-          else if (typeof render === 'function') render(true);
-        }
-      } catch (e) {
-        /* 忽略网络瞬断，保留已有缓存 */
-      } finally {
-        fetchInFlight = null;
-      }
-      return decisionsByThread;
-    })();
-    return fetchInFlight;
-  }
-
-  if (typeof onStart === 'function') {
-    onStart('boot', function () {
-      fetchAllDecisions();
-    });
-  }
-  if (typeof START_BOOT !== 'undefined' && START_BOOT) {
-    fetchAllDecisions();
-  }
-  if (typeof api === 'object' && api && typeof api.on === 'function') {
-    [
-      'session:changed',
-      'cat-cafe:entrusted-work-projection-invalidated',
-      'cat-cafe:ignored-item-preferences-updated',
-      'cat-cafe:collective-attention-invalidated',
-      'cat-cafe:proposal-created',
-      'cat-cafe:proposal-updated',
-      'cat-cafe:runtime-interaction-updated',
-      'cat-cafe:custody-offer-updated',
-    ].forEach(function (ev) {
-      api.on(ev, function () {
-        fetchAllDecisions();
-      });
-    });
-  }
-
   function getThreadDecisions(threadId) {
     if (!threadId) return [];
-    const list = decisionsByThread[threadId] || [];
-    const count = typeof inboxPendingCount === 'function' ? inboxPendingCount(threadId) : list.length;
-    if (count <= 0 && !list.length) return [];
-    if (!list.length && count > 0) {
-      fetchAllDecisions();
-    }
+    const rows = VM.inboxPendingRows(threadId);
+    if (!rows || !rows.length) return [];
+    const cached = decisionLists.get(rows);
+    if (cached) return cached;
+    const cards = new Map();
+    rows.forEach(function (row) {
+      const item = normalizeItem(row, threadId);
+      cards.set(item.mid ? JSON.stringify([item.mid, item.block]) : row, item);
+    });
+    const list = Array.from(cards.values());
+    list.sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+    decisionLists.set(rows, list);
     return list;
   }
 
@@ -294,11 +188,7 @@ function copyMessageProjection(item, changes) {
 
   async function jumpToThreadDecision(tid, el, stepDelta) {
     if (!tid) return;
-    let list = decisionsByThread[tid] || [];
-    if (!list.length) {
-      await fetchAllDecisions();
-      list = decisionsByThread[tid] || [];
-    }
+    const list = getThreadDecisions(tid);
     if (list.length) {
       if (typeof stepDelta === 'number' && stepDelta !== 0 && list.length > 1) {
         const cur = cursorByThread[tid] || 0;

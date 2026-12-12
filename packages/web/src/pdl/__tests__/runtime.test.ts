@@ -13148,6 +13148,65 @@ it('loads an imported revision with theme-local names after the bundled release'
   }
 });
 
+it('shares the paginated inbox snapshot with the bundled pending bar, ticks and jumps', async () => {
+  let selected = 'first';
+  const reads: number[] = [];
+  const { dom, w, errors } = await boot(undefined, undefined, undefined, {}, (port) => {
+    const get = port.get;
+    port.get = async (path, params) => {
+      if (path !== '/api/concierge/work/decisions') return get(path, params);
+      const handled = params?.mentionPeriod === 'handled';
+      const offset = Number(params?.offset ?? 0);
+      if (!handled) reads.push(offset);
+      const item = (id: string, threadId = 'pdl-test') => ({
+        decisionRef: id,
+        summary: 'Pending ' + id,
+        originalApprovalCard: {
+          cardRef: { threadId, messageId: id === 'first' ? 'reply-1' : 'mid-' + id, blockId: 'block-' + id },
+        },
+      });
+      return {
+        identity: { ownerUserId: 'owner' },
+        status: 'available',
+        page: { offset, limit: 20, hasMore: !handled && !offset },
+        items: handled
+          ? []
+          : offset
+            ? selected
+              ? [item(selected), item(selected)]
+              : []
+            : [item('elsewhere', 'other')],
+      };
+    };
+  });
+  try {
+    const pending = () => w.eval('VM.chatComposer()._ynPending');
+    await vi.waitFor(() => expect(pending()).toMatchObject({ count: 1, mid: 'reply-1' }));
+    const waiting = () => w.eval('VM.chatTicks().ticks.filter(t => t.wait).map(t => t.mid)');
+    expect(waiting()).toEqual(['reply-1']);
+    expect.soft(reads).toEqual([0, 20]);
+    reads.length = 0;
+    selected = 'second';
+    for (let i = 0; i < 6; i++) w.clowderChat.emit('cat-cafe:entrusted-work-projection-invalidated', {});
+    await vi.waitFor(() => expect(pending()).toMatchObject({ count: 1, mid: 'mid-second' }));
+    expect(waiting()).toEqual([]);
+    await w.__settled();
+    expect.soft(reads).toEqual([0, 20]);
+    expect(w.document.querySelector('.yn-pending-bar')?.textContent).toContain('Pending second');
+    w.eval('A.msgJump = function (d) { window.pendingJump = d; }');
+    await w.eval("A.ynPendingJump({id:'pdl-test'})");
+    expect(w.eval('window.pendingJump')).toEqual({ t: 'pdl-test', mid: 'mid-second', block: 'block-second' });
+    selected = '';
+    w.clowderChat.emit('cat-cafe:proposal-updated', {});
+    await w.__settled();
+    await vi.waitFor(() => expect(w.document.querySelector('.yn-pending-bar')).toBeNull());
+    expect(pending()).toMatchObject({ count: 0, mid: '' });
+    expect(errors).not.toHaveBeenCalled();
+  } finally {
+    dom.window.close();
+  }
+});
+
 // The immutable released ZIP reproduces existing imports without rewriting their hooks.
 it.each(['immediate', 'late'])('lets the real imported release own its hooks after %s selection', async (selection) => {
   const files = readZip(

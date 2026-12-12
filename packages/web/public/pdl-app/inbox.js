@@ -38,6 +38,7 @@ function bindInbox() {
   let read = null,
     handled = null,
     allDecisions = [],
+    pendingRows = new Map(),
     confirmations = [],
     conciergeThread = null,
     lastHandling = null,
@@ -46,8 +47,13 @@ function bindInbox() {
     waitingForSidebar = false,
     sequence = 0,
     owner;
+  VM.inboxPendingRows = function (threadId) {
+    if (projectionNeeded) projectionNeeded.add('inbox');
+    return pendingRows.get(threadId);
+  };
   function rebuildPendingCounts() {
     const next = {};
+    const rows = new Map();
     const seen = new Set();
     allDecisions.forEach(function (r) {
       if (r && r.decisionRef) {
@@ -55,7 +61,10 @@ function bindInbox() {
         seen.add(r.decisionRef);
       }
       const tid = inboxDecisionThreadId(r);
-      if (tid) next[tid] = (next[tid] || 0) + 1;
+      if (!tid) return;
+      if (!rows.has(tid)) rows.set(tid, []);
+      rows.get(tid).push(r);
+      next[tid] = rows.get(tid).length;
     });
     if (conciergeThread && Array.isArray(confirmations)) {
       confirmations.forEach(function (c) {
@@ -64,6 +73,7 @@ function bindInbox() {
     }
     const changed = !chatDataEqual(inboxPendingCounts, next);
     inboxPendingCounts = next;
+    pendingRows = rows;
     return changed;
   }
   async function loadAllDecisionItems(ticket, currentPage, currentOffset, opt) {
