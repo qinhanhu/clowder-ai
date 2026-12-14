@@ -6,8 +6,8 @@
  *
  * Shared state files (must match .githooks/pre-commit + shared-rules.md §14):
  *   - docs/ROADMAP.md
- *   - docs/ROADMAP.md
  *   - cat-template.json
+ *   - cat-config.json
  *
  * On non-main branches (worktrees / feature branches), the **unpushed** check
  * is skipped because the branch inherits committed diffs from main that aren't
@@ -16,11 +16,13 @@
  * (Ported from community fix: clowder-ai#325, closes clowder-ai#324)
  */
 import { execFile } from 'node:child_process';
+import { resolve } from 'node:path';
 import { createModuleLogger } from '../infrastructure/logger.js';
 
 const log = createModuleLogger('shared-state-preflight');
 
-const SHARED_STATE_PATTERN = /^(docs\/ROADMAP\.md|docs\/ROADMAP\.md|cat-template\.json|cat-config\.json)$/;
+const SHARED_STATE_FILES = new Set(['docs/ROADMAP.md', 'cat-template.json', 'cat-config.json']);
+const STATUS_PATHS = [...SHARED_STATE_FILES].map((file) => `:(top,literal)${file}`);
 
 const MAIN_BRANCHES = new Set(['main', 'master']);
 
@@ -68,31 +70,59 @@ async function diffUnpushedShared(ref: string, cwd: string): Promise<string[]> {
   const diffBase = mergeBase || ref;
   const raw = await safeExec('git', ['diff', '--name-only', `${diffBase}..HEAD`], cwd);
   if (!raw) return [];
-  return raw.split('\n').filter((f: string) => f && SHARED_STATE_PATTERN.test(f));
+  return raw.split('\n').filter((file) => SHARED_STATE_FILES.has(file));
 }
 
-export async function checkSharedStatePreflight(projectRoot: string): Promise<SharedStatePreflightResult> {
+const inFlight = new Map<string, Promise<SharedStatePreflightResult>>();
+
+/** Concurrent members share a read only while Git is running. The next turn sees new edits. */
+export function checkSharedStatePreflight(projectRoot: string): Promise<SharedStatePreflightResult> {
+  const root = resolve(projectRoot);
+  const pending = inFlight.get(root);
+  if (pending) return pending;
+  const result = readSharedState(root).finally(() => inFlight.delete(root));
+  inFlight.set(root, result);
+  return result;
+}
+
+async function readSharedState(projectRoot: string): Promise<SharedStatePreflightResult> {
   try {
-    const repoProbe = await gitExec(['rev-parse', '--is-inside-work-tree'], projectRoot);
-    const isGitRepo = repoProbe.ok && repoProbe.stdout === 'true';
-    if (!isGitRepo) {
-      log.info({ projectRoot, exitCode: repoProbe.exitCode }, 'skip git checks (non-git project root)');
+    // One read returns branch, staged and unstaged state. Avoid refreshing the user's
+    // index, walking untracked files or computing divergence for feature branches.
+    const status = await gitExec(
+      [
+        '--no-optional-locks',
+        'status',
+        '--porcelain=v2',
+        '--branch',
+        '--no-ahead-behind',
+        '--no-renames',
+        '--untracked-files=no',
+        '-z',
+        '--',
+        ...STATUS_PATHS,
+      ],
+      projectRoot,
+    );
+    if (!status.ok) {
+      log.info({ projectRoot, exitCode: status.exitCode }, 'skip shared-state check (git status unavailable)');
       return { ok: true };
     }
 
-    // Check uncommitted changes to shared state (always, including feature branches)
-    const uncommittedRaw = await safeExec('git', ['diff', '--name-only'], projectRoot);
-    const stagedRaw = await safeExec('git', ['diff', '--cached', '--name-only'], projectRoot);
-
-    const uncommittedShared = [...uncommittedRaw.split('\n'), ...stagedRaw.split('\n')].filter(
-      (f: string) => f && SHARED_STATE_PATTERN.test(f),
-    );
+    // With renames disabled porcelain v2 emits a single ordinary (1) or unmerged (u)
+    // record per tracked path. Only the three literal, space-free paths can match.
+    const records = status.stdout.split('\0');
+    const head = records.find((line) => line.startsWith('# branch.head '))?.slice('# branch.head '.length);
+    const currentBranch = head === '(detached)' ? '' : head;
+    const uncommittedShared = records
+      .filter((line) => line.startsWith('1 ') || line.startsWith('u '))
+      .map((line) => line.slice(line.lastIndexOf(' ') + 1))
+      .filter((file) => SHARED_STATE_FILES.has(file));
 
     // Check unpushed commits touching shared state.
     // On feature branches / worktrees, skip: the branch inherits committed diffs
     // from main that aren't actionable. Enforced at merge-gate (L3) instead.
     let unpushedShared: string[] = [];
-    const currentBranch = await safeExec('git', ['branch', '--show-current'], projectRoot);
     const isMainBranch = !currentBranch || MAIN_BRANCHES.has(currentBranch);
 
     if (isMainBranch) {
@@ -101,7 +131,7 @@ export async function checkSharedStatePreflight(projectRoot: string): Promise<Sh
         unpushedShared = await diffUnpushedShared(upstream, projectRoot);
       } else {
         // No upstream — try origin/<branch>, then fall back to origin/main merge-base
-        const branch = currentBranch || (await safeExec('git', ['branch', '--show-current'], projectRoot));
+        const branch = currentBranch;
         if (branch) {
           const remoteBranch = await safeExec('git', ['rev-parse', '--verify', `origin/${branch}`], projectRoot);
           if (remoteBranch) {

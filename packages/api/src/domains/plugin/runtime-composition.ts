@@ -8,7 +8,7 @@ import { fileBasedMcpIO, type McpConfigIO } from '../../config/capabilities/capa
 import { allowsImplicitCapabilityWrites } from '../../config/capabilities/startup-cli-config.js';
 import { getCoCreatorMentionPatterns } from '../../config/cat-config-loader.js';
 import { createThreadDeepLinkUrl, resolveFrontendBaseUrl } from '../../config/frontend-origin.js';
-import type { MemoryDataLocations } from '../../config/memory-data-locations.js';
+import { activeMemoryDataLocations, type MemoryDataLocations } from '../../config/memory-data-locations.js';
 import type { IConnectorThreadBindingStore } from '../../infrastructure/connectors/ConnectorThreadBindingStore.js';
 import { WhisperSttProvider } from '../../infrastructure/connectors/media/WhisperSttProvider.js';
 import { createModuleLogger } from '../../infrastructure/logger.js';
@@ -614,6 +614,10 @@ export function createDormantPluginRuntimeComposition(
       ? { threads: options.threadStore, ownerUserId: options.threadOwnerUserId }
       : undefined;
   const usageIndex = options.invocationRecordStore?.usageIndex;
+  const scheduledStoredRead = (instanceId: string, digest: string) =>
+    options.threadOwnerUserId && options.memory?.data?.projectIndex?.ownerUserId === options.threadOwnerUserId
+      ? options.memory.provider.scheduledIndexReadSignal(instanceId, digest)
+      : undefined;
   const moduleRuntime = new ModulePluginRuntime({
     memoryHost: async (record, pluginInstanceId, assertActivation, dataPath, signal) => {
       if (!options.memory || !isAdmittedMemoryPackage(record)) return undefined;
@@ -633,7 +637,7 @@ export function createDormantPluginRuntimeComposition(
           legacyPendingActionsPath: options.memory.legacyPendingActionsPath,
           legacyLibraryWritersRetired: options.memory.legacyLibraryWritersRetired,
         },
-        memoryData: options.memory.data,
+        memoryData: await activeMemoryDataLocations(options.memory.data, dataPath),
         ...(options.memory.getSearchEmbedding
           ? {
               memoryEmbedding: createMemoryEmbeddingHost({
@@ -648,6 +652,7 @@ export function createDormantPluginRuntimeComposition(
           ? {
               memorySource: createMemorySourceHost({
                 pluginInstanceId,
+                scheduledIndexRead: () => scheduledStoredRead(pluginInstanceId, record.packageDigest),
                 messageStore: options.messageStore,
                 threadStore: ownerChatSource.threads,
                 assertActivation,
@@ -799,6 +804,7 @@ export function createDormantPluginRuntimeComposition(
             ...options.threadProjections,
             invocationSource: options.threadInvocationSource,
             archiveSource: options.threadArchiveSource,
+            scheduledStoredRead,
             threadDeepLinkUrl:
               options.threadDeepLinkUrl ?? createThreadDeepLinkUrl(resolveFrontendBaseUrl(process.env)),
             messageStore: options.messageStore,

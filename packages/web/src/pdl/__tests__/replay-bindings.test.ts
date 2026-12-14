@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { apiFetch } from '@/utils/api-client';
 import { useReplayBindings } from '../useReplayBindings';
 import { act, cleanup, renderHook, waitFor } from './hook-host';
+import { useOwnerProjection } from './owner-console';
 
 vi.mock('@/utils/api-client', () => ({ apiFetch: vi.fn() }));
 afterEach(async () => {
@@ -36,6 +37,53 @@ it('opens on a readable Hub bubble and cancels sealed detail on leaving', async 
   await act(async () => hook.rerender());
   expect(transcriptSignal?.aborted).toBe(true);
   detail.resolve(Response.json({ events: [] }));
+});
+
+it('renders a stream-only step in the execution details without inventing assistant speech', async () => {
+  vi.mocked(apiFetch).mockImplementation(async (url) =>
+    String(url).startsWith('/api/messages?')
+      ? Response.json({
+          messages: [
+            {
+              id: 'step',
+              type: 'assistant',
+              catId: 'codex',
+              origin: 'stream',
+              timestamp: 1000,
+              content: 'progress only',
+            },
+            {
+              id: 'post',
+              type: 'assistant',
+              catId: 'codex',
+              origin: 'callback',
+              timestamp: 2000,
+              content: 'Real reply',
+            },
+          ],
+        })
+      : Response.json({ sessions: [] }),
+  );
+  const { result } = renderHook(() => useOwnerProjection('replay', useReplayBindings([], true)));
+  await act(() => result.current.action('replayOpen', { id: 'pdl-test' }));
+  await waitFor(() => expect(result.current.data.messages).toHaveLength(1));
+  expect(result.current.data.messages[0]?.extra?.stream).toMatchObject({
+    cliStdout: 'progress only',
+    speechContent: '',
+  });
+  const items = result.current.project().theater.items;
+  expect(items).toContainEqual(
+    expect.objectContaining({
+      md: '',
+      exec: expect.objectContaining({
+        groups: expect.arrayContaining([
+          expect.objectContaining({ items: [expect.objectContaining({ kind: 'commentary', title: 'progress only' })] }),
+        ]),
+      }),
+    }),
+  );
+  await act(() => result.current.action('rpSeek', { v: '1' }));
+  expect(result.current.data.messages.map((m) => m.content)).toEqual(['', 'Real reply']);
 });
 
 it('opens guide replay and thread replay at rest instead of auto-playing', async () => {

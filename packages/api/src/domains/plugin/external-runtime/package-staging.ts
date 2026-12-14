@@ -20,7 +20,12 @@ import {
   recordPackageStagingPhase,
 } from './package-staging-diagnostics.js';
 import { sealStaticPackage } from './static-package-seal.js';
-import { ExternalPluginRuntimeError, isPluginStartupInterruption, type VerifiedPluginPackage } from './types.js';
+import {
+  ExternalPluginRuntimeError,
+  isPluginStartupInterruption,
+  PluginManifestContractError,
+  type VerifiedPluginPackage,
+} from './types.js';
 
 const execFileAsync = promisify(execFile);
 const PACKAGE_ARCHIVE_FILENAME = 'package.tgz';
@@ -390,7 +395,7 @@ export async function stageVerifiedPackageArchive(
     input.onLocatePhase?.('manifest');
     const value = await readPackageManifest(staged.rootDir);
     const validation = (input.validateManifest ?? validateManifest)(value);
-    if (!validation.valid) throw runtimeError('installed package manifest fails the published contract');
+    if (!validation.valid) throw new PluginManifestContractError();
     await staged.verifyIntegrity();
     // Validation may normalize retired metadata; package execution receives its own original declaration.
     return { ...staged, manifest: structuredClone(value) as PluginManifest };

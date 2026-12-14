@@ -74,6 +74,30 @@ test('first start installs the explicit selection at exact releases, activation 
   assert.ok(journal.plugins.every((p) => p.done));
 });
 
+test('only verified manifest rejection is non-transient, independent of staging error text', async () => {
+  const { OfficialPluginInstallError } = await import('../dist/domains/plugin/official-package-errors.js');
+  const { PluginManifestContractError } = await import('../dist/domains/plugin/external-runtime/types.js');
+  const f = await fixture();
+  const failures = [];
+  f.options.progress = {
+    planned() {},
+    failed: (id, reason) => failures.push([id, reason]),
+    completed: assert.fail,
+  };
+  f.options.installer.installFromSnapshot = async (_catalog, id) => {
+    const cause =
+      id === 'first'
+        ? new PluginManifestContractError()
+        : new Error('installed package manifest fails the published contract');
+    throw new OfficialPluginInstallError('INVALID_PACKAGE_ARCHIVE', 'archive rejected', { cause });
+  };
+  await prepareInitialPluginInstallation(f.options);
+  assert.deepEqual(failures, [
+    ['test.first', 'incompatible-manifest'],
+    ['test.second', 'install-failed'],
+  ]);
+});
+
 test('partial installation retries only the failed package after restart', async () => {
   const f = await fixture();
   const install = f.options.installer.install;

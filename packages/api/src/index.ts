@@ -2577,6 +2577,12 @@ async function initializeApi(
     ownedWaitStatusReader,
     resolveTrustedImagePath: async (hmrId) => trustedImagePathResolver(hmrId),
     resolveInvocationPluginMcpView: () => pluginRuntime.supervisor.resolveMemberMcpView(),
+    waitForMemberRecovery: (targets, signal) => {
+      const pluginIds = new Set(
+        targets.flatMap((id) => registeredSessionServices.get(id)?.implementationPluginId ?? []),
+      );
+      return pluginRuntime.lifecycle.waitForRestartResumes(pluginIds, signal);
+    },
 
     agentRegistry,
     registry,
@@ -4796,9 +4802,12 @@ async function initializeApi(
     browser: sharedBrowser,
   });
   const { BUNDLED_AGENT_BINDINGS } = await import('./domains/plugin/bundled-plugin-definitions.js');
-  const { createInitialPluginWaiter, isBundledArchivePromotion, prepareHostInitialPlugins } = await import(
-    './domains/plugin/manager/initial-plugin-installation.js'
-  );
+  const {
+    createInitialPluginWaiter,
+    isBundledArchivePromotion,
+    isIncompatiblePluginManifest,
+    prepareHostInitialPlugins,
+  } = await import('./domains/plugin/manager/initial-plugin-installation.js');
   const { createInitialPluginSetup } = await import('./domains/plugin/manager/initial-plugin-setup.js');
   // Discovery/downloads are optional startup work. Like desktop window
   // recovery, they must wait for listening rather than hold HTTP readiness.
@@ -4835,7 +4844,9 @@ async function initializeApi(
           onFailure: (pluginId, error) => {
             app.log.warn(
               { pluginId, err: error },
-              '[api] Initial plugin setup pending. For proxy access, set NODE_USE_ENV_PROXY=1 and HTTPS_PROXY.',
+              isIncompatiblePluginManifest(error)
+                ? '[api] Initial plugin manifest is incompatible with this Host. Retry after updating the plugin or Host.'
+                : '[api] Initial plugin setup pending. For proxy access, set NODE_USE_ENV_PROXY=1 and HTTPS_PROXY.',
             );
           },
         });
@@ -6518,6 +6529,14 @@ async function initializeApi(
     readLibrary,
     searchSources: { pageDocumentsProvider: memoryProvider, readLibrary, tasteBrowse, messageSearchService },
     recallProvider: memoryProvider,
+    waitForRecallStartup: async (signal) => {
+      if (isMemoryReady()) return;
+      // Only a live restart can delay the read. Leave time within the browser's 30s request budget.
+      await pluginRuntime.lifecycle.waitForRestartResumes(
+        new Set([MEMORY_PLUGIN_ID]),
+        AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      );
+    },
     recallSources: { threadStore },
     readRecallStats: (input) => memoryProvider.readRecallStats(input, privateUserId),
     provider: memoryProvider,

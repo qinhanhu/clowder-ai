@@ -31,11 +31,14 @@ function normalizeSqliteLayer(
   return config;
 }
 function readConfig(path: string): Record<string, unknown> {
+  return readOptionalConfig(path) ?? {};
+}
+function readOptionalConfig(path: string): Record<string, unknown> | undefined {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw new Error('codex_account_config_unreadable');
   }
   try {
@@ -58,6 +61,25 @@ function readConfig(path: string): Record<string, unknown> {
     closeSync(fd);
   }
 }
+/** Distinguish absence from an empty policy using the same bounded read as the full check. */
+export function requiresOnlyCodexHooks(path: string): boolean | undefined {
+  let raw: Record<string, unknown> | undefined;
+  try {
+    raw = readOptionalConfig(path);
+  } catch {
+    throw new Error('codex_managed_policy_unavailable');
+  }
+  if (raw === undefined) return undefined;
+  const features = codexConfigRecord(raw.features);
+  return (
+    Object.keys(raw).length === 1 &&
+    Object.hasOwn(raw, 'features') &&
+    Object.keys(features).length === 1 &&
+    Object.hasOwn(features, 'hooks') &&
+    features.hooks === true
+  );
+}
+
 /** Native treats the left side as a literal dotted path; only the value is parsed as TOML. */
 export function codexCliConfig(args: readonly string[], onAssignment?: (key: string) => void): Record<string, unknown> {
   const result: Record<string, unknown> = Object.create(null);

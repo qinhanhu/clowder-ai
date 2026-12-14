@@ -15399,7 +15399,7 @@ pdl:
                   placeholder:
                     t: chat.inputPlaceholder
                     args:
-                      - $.input.whisper
+                      - $.input.placeholderKey
                   value: $.input.value
                   input: cafeCompose
                   disabled: $.input.locked
@@ -29766,6 +29766,18 @@ pdl:
                   - $.setup.completed
                   - $.setup.total
             - type: notice
+              when: $.setup.incompatible
+              tone: warn
+              text:
+                t: pluginInitialSetup.incompatible
+                args:
+                  - $.setup.incompatible
+              action:
+                - type: button
+                  sm: true
+                  label: t:pluginInitialSetup.retry
+                  act: initialPluginSetupRetry
+            - type: notice
               when: $.setup.needsRetry
               tone: warn
               text: t:pluginInitialSetup.failed
@@ -33774,9 +33786,8 @@ pdl:
                 fmt: at
               - parts:
                   - t:wsSignals.tier
-                  - " "
                   - "@tier"
-                sep: ""
+                sep: " "
                 when: "@tier"
             sep: " · "
           - text: t:wsSignals.list.sub

@@ -16,8 +16,9 @@
  * I: non-main branch, uncommitted → { ok: false } (uncommitted still detected)
  */
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
+import childProcess, { execSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -61,6 +62,60 @@ describe('checkSharedStatePreflight (integration)', async () => {
         /* best effort */
       }
     }
+  });
+
+  it('shares one in-flight worktree read across cats and reads fresh state on the next turn', async (t) => {
+    const first = createTempRepo('parallel');
+    const second = createTempRepo('isolated');
+    tempDirs.push(first, second);
+    for (const cwd of [first, second]) {
+      execSync('git checkout -b feature', { cwd, stdio: 'ignore' });
+      writeFileSync(join(cwd, 'cat-template.json'), '{}');
+      execSync('git add cat-template.json && git commit -m "fixture"', { cwd, stdio: 'ignore' });
+    }
+    writeFileSync(join(first, 'cat-template.json'), '{"draft":true}');
+    writeFileSync(join(first, 'cat-config.json'), '{}'); // untracked
+    const { execFile } = childProcess;
+    const roots = [];
+    const observe = t.mock.method(childProcess, 'execFile', (file, args, options, ...rest) => {
+      if (file === 'git') roots.push(options.cwd);
+      return execFile(file, args, options, ...rest);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      observe.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const [one, two, three, separate] = await Promise.all(
+      [first, first, first, second].map((root) => checkSharedStatePreflight(root)),
+    );
+    for (const result of [one, two, three])
+      assert.deepEqual(result, { ok: false, uncommittedFiles: ['cat-template.json'] });
+    assert.deepEqual(separate, { ok: true });
+    assert.equal(roots.filter((cwd) => cwd === first).length, 1);
+    assert.equal(roots.filter((cwd) => cwd === second).length, 1);
+    writeFileSync(join(first, 'cat-template.json'), '{}');
+    assert.deepEqual(await checkSharedStatePreflight(first), { ok: true });
+    assert.equal(roots.length, 3, 'a completed result must not be cached');
+  });
+
+  it('reads staged, unstaged and deleted tracked paths from a nested worktree directory', async () => {
+    const repo = createTempRepo('root-paths');
+    tempDirs.push(repo);
+    const docs = join(repo, 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'ROADMAP.md'), 'original');
+    writeFileSync(join(repo, 'cat-template.json'), '{}');
+    writeFileSync(join(repo, 'cat-config.json'), '{}');
+    execSync('git add . && git commit -m "shared files" && git checkout -b feature', { cwd: repo, stdio: 'ignore' });
+    writeFileSync(join(docs, 'ROADMAP.md'), 'staged');
+    execSync('git add docs/ROADMAP.md', { cwd: repo, stdio: 'ignore' });
+    writeFileSync(join(docs, 'ROADMAP.md'), 'also changed after staging');
+    writeFileSync(join(repo, 'cat-template.json'), '{"value":1}');
+    execSync('git mv cat-config.json renamed.json', { cwd: repo, stdio: 'ignore' });
+    const result = await checkSharedStatePreflight(docs);
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.uncommittedFiles?.sort(), ['cat-config.json', 'cat-template.json', 'docs/ROADMAP.md']);
   });
 
   it('serves an event-loop turn while a slow Git preflight still detects dirty shared state', async () => {

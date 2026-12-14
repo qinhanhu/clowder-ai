@@ -104,6 +104,26 @@ test('ordinary Codex keeps the selected account Apps preference and installs one
   assert.equal(config.features?.apps, undefined);
   assert.equal(args.includes('--ignore-user-config'), false);
   assert.equal(launch.env.CODEX_HOME.toLowerCase(), home.toLowerCase());
+  assert.ok(!args.some((arg, i) => arg === '--disable' && args[i + 1] === 'apps'));
+
+  // A resolved member inventory is exhaustive even if the profile has no [mcp_servers].
+  const member = await planOrdinaryCodexProcess(
+    {
+      ...scope,
+      role: { ...scope.role, mcpSupport: true },
+      ordinary: {
+        ...scope.ordinary,
+        mcp: { available: true, resolved: true, servers: [], allowedWorkspaceDirs: cwd },
+        callbackEnv: { CAT_CAFE_MCP_TRANSPORT: 'shared' },
+      },
+    },
+    t.signal,
+  );
+  const memberArgs = await signedCodexAppServerArgs(t, member);
+  assert.deepEqual(member.nativeMcp, { legacy: false, definitions: [] });
+  assert.ok(memberArgs.some((arg, i) => arg === '--disable' && memberArgs[i + 1] === 'apps'));
+  assert.equal(codexCliConfig(memberArgs).mcp_servers.codex_apps.enabled, false);
+  assert.ok(memberArgs.includes('apps._default.default_tools_approval_mode="writes"'));
   assert.equal(await readFile(selectedAccount, 'utf8'), accountConfig);
 
   for (const spelling of configSpellings) {

@@ -9,7 +9,13 @@
  * QueueProcessor driving the real serial route the way AgentRouter.routeExecution does.
  */
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { agentSessionMutex } from '../dist/domains/cats/services/agents/invocation/AgentSessionMutex.js';
+import { windowsProviderHostScopeFor } from '../dist/utils/windows-provider-host.js';
 
 const { MessageStore, commitLifecycleResponseFromTerminalPatch } = await import(
   '../dist/domains/cats/services/stores/ports/MessageStore.js'
@@ -209,6 +215,80 @@ async function run(route, w) {
   const done = events.filter((event) => event.type === 'done' && event.catId === CAT).at(-1);
   return { events, done };
 }
+
+describe('user Stop while a supervised provider is draining', { skip: process.platform === 'win32' }, () => {
+  for (const [strategy, route] of Object.entries(ROUTES)) {
+    for (const ownership of ['stopped', 'unused', 'empty']) {
+      it(
+        `${strategy} / ${ownership}: synthetic cancellation needs an owned tree exit before releasing the session`,
+        { timeout: 15000 },
+        async (t) => {
+          const original = process.env.CAT_CAFE_DATA_DIR;
+          const dir = await mkdtemp(join(tmpdir(), 'provider-stop-'));
+          process.env.CAT_CAFE_DATA_DIR = dir;
+          t.after(async () => {
+            if (original === undefined) delete process.env.CAT_CAFE_DATA_DIR;
+            else process.env.CAT_CAFE_DATA_DIR = original;
+            agentSessionMutex.forceReleaseByScope({ userId: USER, threadId: THREAD, catId: CAT });
+            await rm(dir, { recursive: true, force: true });
+          });
+          const w = world(`stop-${strategy}-${ownership}`);
+          const stop = new AbortController();
+          w.options.signal = stop.signal;
+          w.deps.invocationDeps.sessionManager.get = async () => dir;
+          let observed;
+          w.deps.services[CAT] = {
+            windowsProviderHosts: true,
+            cancellationMode: 'drain',
+            async *invoke() {
+              const scope = windowsProviderHostScopeFor(w.children[0]);
+              if (!scope) return;
+              const host = ownership === 'empty' ? undefined : await scope.take();
+              if (ownership === 'stopped') {
+                const processHandle = host.launch({
+                  command: process.execPath,
+                  args: ['-e', 'process.exitCode = 0'],
+                  cwd: dir,
+                  env: { PATH: process.env.PATH, HOME: dir },
+                });
+                await once(processHandle, 'exit');
+                observed = (await host.close()).reason;
+              } else observed = ownership;
+              stop.abort(strategy === 'parallel' ? 'user_cancel' : 'cancel_all');
+              yield {
+                type: 'done',
+                catId: CAT,
+                timestamp: Date.now(),
+                errorCode: 'cancelled',
+                providerOutcome: 'cancelled',
+                providerTeardown: 'unconfirmed',
+              };
+            },
+          };
+          const { events } = await run(route, w);
+          assert.equal(observed, ownership === 'stopped' ? 'unix_provider_tree_stopped' : ownership);
+          const [child] = w.children;
+          const turn = w.turns.get(child);
+          assert.equal(turn.status, 'canceled');
+          const confirmed = ownership === 'stopped';
+          assert.equal(turn.providerTeardownAt !== undefined, confirmed, 'only a stopped provider can settle');
+          assert.equal(
+            events.some((event) => event.providerTeardown === 'unconfirmed'),
+            !confirmed,
+          );
+          assert.equal(
+            w.messages.getById(w.responseIds.get(child)).lifecycle.status,
+            confirmed ? 'canceled' : 'processing',
+          );
+          assert.equal(
+            agentSessionMutex.forceReleaseByScope({ userId: USER, threadId: THREAD, catId: CAT }).releasedHolders,
+            confirmed ? 0 : 1,
+          );
+        },
+      );
+    }
+  }
+});
 
 const SHAPES = {
   text: { status: 'completed', reason: undefined },

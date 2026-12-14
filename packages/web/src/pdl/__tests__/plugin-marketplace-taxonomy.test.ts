@@ -215,6 +215,36 @@ describe('plugin marketplace', () => {
     }
   });
 
+  it('explains incompatible manifests and stops polling when a failed setup has no pending retry', async () => {
+    const path = '/api/plugin-manager/initial-setup';
+    let calls = 0;
+    const { dom, w } = await boot((owner) => {
+      const read = owner.get;
+      owner.get = (url, params) => {
+        if (url !== path) return read(url, params);
+        calls++;
+        return Promise.resolve({
+          status: 'failed',
+          retryScheduled: false,
+          failed: [{ pluginId: 'test.mismatch', reason: 'incompatible-manifest' }],
+        });
+      };
+    });
+    try {
+      w.eval("S.lang='zh';go('ext')");
+      const text = () => w.document.querySelector('[data-view="page.ext"]')?.textContent;
+      await vi.waitFor(() => expect(w.eval('VM.ext().setup?.status')).toBe('failed'));
+      expect(text()).toContain('test.mismatch');
+      expect(text()).toContain('不兼容');
+      expect(text()).not.toContain('检查网络');
+      expect(w.document.querySelector('[data-act="initialPluginSetupRetry"]')).toBeTruthy();
+      await new Promise((resolve) => setTimeout(resolve, 2200));
+      expect(calls).toBe(1);
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it.each([
     ['zh', '正在准备基础插件（已完成 1/3）', '部分基础插件还未准备好', '一键重试'],
     ['en', 'Preparing essential plugins (1/3 completed)', 'Some essential plugins are still missing', 'Retry setup'],

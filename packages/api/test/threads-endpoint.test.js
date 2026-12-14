@@ -755,6 +755,33 @@ describe('Thread API', () => {
     assert.equal(res.statusCode, 404);
   });
 
+  it('notifies only the editing user after a successful title or pin change', async (t) => {
+    const { threadsRoutes } = await import('../dist/routes/threads.js');
+    const events = [];
+    const isolated = Fastify();
+    t.after(() => isolated.close());
+    await isolated.register(threadsRoutes, {
+      threadStore,
+      socketManager: { emitToUser: (...args) => events.push(args) },
+    });
+    const thread = threadStore.create('alice', 'Original');
+    const patch = (payload) =>
+      isolated.inject({
+        method: 'PATCH',
+        url: `/api/threads/${thread.id}`,
+        headers: { 'x-cat-cafe-user': 'alice' },
+        payload,
+      });
+    assert.equal((await patch({ title: 12 })).statusCode, 400);
+    assert.deepEqual(events, []);
+    assert.equal((await patch({ title: 'Renamed' })).statusCode, 200);
+    assert.equal((await patch({ pinned: true })).statusCode, 200);
+    assert.deepEqual(events, [
+      ['alice', 'thread_updated', { threadId: thread.id, title: 'Renamed' }],
+      ['alice', 'thread_updated', { threadId: thread.id }],
+    ]);
+  });
+
   it('PATCH /api/threads/:id updates title', async () => {
     const thread = threadStore.create('alice', 'Old Title');
 

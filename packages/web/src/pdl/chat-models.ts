@@ -317,11 +317,23 @@ function buildExecutionVM(
   };
 }
 
+const composerCommands = CORE_COMMANDS.filter((command) => command.surface !== 'connector');
+
 export function composerTrigger(text: string, caret: number): ChatUiState['pop'] {
-  const mention = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, caret));
+  const before = text.slice(0, caret);
+  // Leave complete commands to Enter and never capture a path or a slash inside prose.
+  if (
+    /^\/[\w-]*$/.test(before) &&
+    (caret === text.length || /\s/.test(text.charAt(caret))) &&
+    composerCommands.some((command) => command.name.startsWith(before)) &&
+    !composerCommands.some((command) => command.name === before)
+  ) {
+    return { kind: 'slash', typed: true, q: before.slice(1), start: 0, end: caret, i: 0 };
+  }
+  const mention = /(^|\s)@([^\s@]*)$/.exec(before);
   if (mention)
     return { kind: 'mention', typed: true, q: mention[2], start: caret - mention[2].length - 1, end: caret, i: 0 };
-  const match = /(^|\s)#([^\s#]*)$/.exec(text.slice(0, caret));
+  const match = /(^|\s)#([^\s#]*)$/.exec(before);
   if (match) return { kind: 'ctx', typed: true, q: match[2], start: caret - match[2].length - 1, end: caret, i: 0 };
   return null;
 }
@@ -412,6 +424,17 @@ function isPluginReplying(message: ChatMessage, timeline: readonly ChatMessage[]
   const reply = projectTargetReply(message, timeline);
   return !!reply?.showFrame && !reply.terminal;
 }
+
+/** Display this response's wall time without changing the provider's accounting record. */
+function responseDuration(message: ChatMessage, reported?: number) {
+  const response = message.lifecycle;
+  if (response?.kind !== 'response' || response.status !== 'completed') return reported;
+  const { startedAt, completedAt } = response;
+  if (completedAt == null || !Number.isFinite(startedAt) || !Number.isFinite(completedAt) || completedAt < startedAt)
+    return reported;
+  return completedAt - startedAt;
+}
+
 function messageSender(message: ChatMessage) {
   return (
     message.from ??
@@ -713,8 +736,11 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
       const from = messageSender(message),
         { output, body, stdout, md } = text(message);
       const frame = pluginDeliveryReceipt(message) ? projectTargetReply(message, timeline) : undefined;
+      const processing = message.lifecycle?.kind === 'response' && message.lifecycle.status === 'processing';
       const usage =
-        message.type === 'assistant' && !message.isStreaming && !frame ? message.metadata?.usage : undefined;
+        message.type === 'assistant' && !message.isStreaming && !processing && !frame
+          ? message.metadata?.usage
+          : undefined;
       const execution = executionVM(message, output, stdout, data.threadId);
       const toolCount = execution?.groups[2].items.filter((row) => row.kind === 'tool').length ?? 0;
       const slot = replying(message)
@@ -984,7 +1010,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
               },
               { kind: 'cacheRead', value: usage.cacheReadTokens },
               { kind: usage.costEstimated ? 'estimatedCost' : 'cost', value: usage.costUsd },
-              { kind: 'duration', value: usage.durationMs },
+              { kind: 'duration', value: responseDuration(message, usage.durationMs) },
             ].filter(({ value }) => value != null)
           : null,
         meta: frame
@@ -1311,12 +1337,18 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
       : null;
   };
   const modal = ui.modal?.kind === 'forward' ? ui.modal : null;
+  const forwardSource = () => {
+    if (modal?.id === 'multi') return 'multi';
+    const kind = modal?.selectionItems?.[0]?.kind;
+    if (kind === 'rich_block') return 'block';
+    return kind === 'quote' || kind === 'cli_quote' ? 'sel' : 'msg';
+  };
   return {
     get chatModal() {
       return modal
         ? {
             data: {
-              source: data.threadId,
+              source: forwardSource(),
               n: modal.messageIds?.length ?? 0,
               threads: data.threads
                 .filter((t) => t.id !== data.threadId && !t.deletedAt)
@@ -1541,6 +1573,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
           home: data.threadId === 'default',
           title: input?.admission?.title ?? ui.homeTitle ?? '',
           whisper: ui.whisper,
+          placeholderKey: data.composerOwnerPending ? 'session' : String(ui.whisper),
           history: data.historyEntries,
           value: data.input,
           locked: locked(),
@@ -1621,9 +1654,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
         contextFilter: pop()?.q ?? '',
       };
       if (kind === 'slash') {
-        const commands = CORE_COMMANDS.filter(
-          (c) => c.surface !== 'connector' && c.name.slice(1).startsWith(pop()?.q ?? ''),
-        );
+        const commands = composerCommands.filter((c) => c.name.slice(1).startsWith(pop()?.q ?? ''));
         return {
           ...base,
           commands: commands.map((c, index) => ({

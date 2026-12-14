@@ -60,6 +60,8 @@ import { type RoomConfirmation, useRoomMembershipReconciler } from './useSocket-
 import { createStreamReplayRelay, dispatchAgentQueueItem } from './useSocket-stream-replay';
 import { handleVoiceChunk, handleVoiceStreamEnd, handleVoiceStreamStart } from './useVoiceStream';
 
+const EXECUTION_REFRESH_WINDOW_MS = 100;
+
 function refreshActiveExecutionForThread(threadId: string): void {
   const canonicalProjectPath = useSidebarProjectionStore
     .getState()
@@ -410,6 +412,25 @@ export function useSocket(
     ensureWindowDebugApi();
 
     const needs = (source: string, threadId?: string) => sourceNeededRef.current(source, threadId);
+    // One all-project snapshot covers the lifecycle and terminal events of
+    // every member. A fixed window cannot be extended by a busy conversation.
+    let executionRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let executionAnchor: string | undefined;
+    const scheduleExecutionRefresh = (threadId: string, starting = false) => {
+      if (executionRefreshTimer !== undefined) {
+        executionAnchor = threadId;
+        return;
+      }
+      // Show Stop immediately on the first start or processing receipt, even without a spawn event.
+      if (starting) refreshActiveExecutionForThread(threadId);
+      else executionAnchor = threadId;
+      executionRefreshTimer = setTimeout(() => {
+        executionRefreshTimer = undefined;
+        const pending = executionAnchor;
+        executionAnchor = undefined;
+        if (pending && needs('chat.executions')) refreshActiveExecutionForThread(pending);
+      }, EXECUTION_REFRESH_WINDOW_MS);
+    };
     const recordInvocationEvent = (event: Parameters<typeof recordDebugEvent>[0]) => {
       if (!isDebugEnabled()) return;
       const store = useChatStore.getState();
@@ -529,7 +550,7 @@ export function useSocket(
       agentMessageCoalescerRef.current?.push(msg);
       if (msg.isFinal === true || msg.type === 'done' || msg.type === 'error') {
         if (needs('sidebar')) scheduleSidebarBackgroundInvalidation('agent_message');
-        if (msg.threadId && needs('chat.executions')) refreshActiveExecutionForThread(msg.threadId);
+        if (msg.threadId && needs('chat.executions')) scheduleExecutionRefresh(msg.threadId);
       }
     });
 
@@ -773,7 +794,7 @@ export function useSocket(
     // F118 D2: spawn_started — earliest per-cat spawning signal (fires before intent_mode).
     socket.on('spawn_started', (data: { threadId: string; targetCats: string[]; invocationId: string }) => {
       if (needs('sidebar')) scheduleSidebarBackgroundInvalidation('spawn_started');
-      if (data.threadId && needs('chat.executions')) refreshActiveExecutionForThread(data.threadId);
+      if (data.threadId && needs('chat.executions')) scheduleExecutionRefresh(data.threadId, true);
       const storeThread = useChatStore.getState().currentThreadId;
 
       // F173 KD-4 — single-pointer routing (store as truth source). See agent_message comment.
@@ -1128,7 +1149,8 @@ export function useSocket(
           { threadId: data.threadId, message: snapshot, commit: lifecycleCommitOf(data.commit) },
           event,
         );
-      if (lifecycle?.kind === 'response' && needs('chat.executions')) refreshActiveExecutionForThread(data.threadId);
+      if (lifecycle?.kind === 'response' && needs('chat.executions'))
+        scheduleExecutionRefresh(data.threadId, lifecycle.status === 'processing');
     };
     socket.on('message_lifecycle_updated', (data: Parameters<typeof onStoredMessageSnapshot>[0]) => {
       if (!isLifecycleStoredMessageMetadata(data.message.lifecycle)) return;
@@ -1296,6 +1318,9 @@ export function useSocket(
         });
     };
     resumeActiveConnection();
+    // An online event can arrive just after a failed probe. Reuse the same
+    // authenticated handshake immediately, keeping the watchdog as a fallback.
+    if (typeof window !== 'undefined') window.addEventListener('online', resumeActiveConnection);
     const connectionWatchdogTimer = setInterval(() => {
       resumeActiveConnection();
       // Confirmed rooms and exhausted/rejected joins remain a no-op.
@@ -1327,12 +1352,14 @@ export function useSocket(
 
     return () => {
       disposed = true;
+      clearTimeout(executionRefreshTimer);
       coalescer.dispose();
       if (agentMessageCoalescerRef.current === coalescer) agentMessageCoalescerRef.current = null;
       socket.off('artifact_review_changed', onArtifactReviewChanged);
       socket.off('content_modification_source_saved', onContentModificationSourceSaved);
       clearInterval(watchdogTimer);
       clearInterval(connectionWatchdogTimer);
+      if (typeof window !== 'undefined') window.removeEventListener('online', resumeActiveConnection);
       if (visibilityHandler) {
         document.removeEventListener('visibilitychange', visibilityHandler);
       }

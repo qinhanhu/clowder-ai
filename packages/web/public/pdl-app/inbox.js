@@ -38,6 +38,7 @@ function bindInbox() {
   let read = null,
     handled = null,
     allDecisions = [],
+    pendingRows = new Map(),
     confirmations = [],
     conciergeThread = null,
     lastHandling = null,
@@ -46,8 +47,13 @@ function bindInbox() {
     waitingForSidebar = false,
     sequence = 0,
     owner;
+  VM.inboxPendingRows = function (threadId) {
+    if (projectionNeeded) projectionNeeded.add('inbox');
+    return pendingRows.get(threadId);
+  };
   function rebuildPendingCounts() {
     const next = {};
+    const rows = new Map();
     const seen = new Set();
     allDecisions.forEach(function (r) {
       if (r && r.decisionRef) {
@@ -55,7 +61,10 @@ function bindInbox() {
         seen.add(r.decisionRef);
       }
       const tid = inboxDecisionThreadId(r);
-      if (tid) next[tid] = (next[tid] || 0) + 1;
+      if (!tid) return;
+      if (!rows.has(tid)) rows.set(tid, []);
+      rows.get(tid).push(r);
+      next[tid] = rows.get(tid).length;
     });
     if (conciergeThread && Array.isArray(confirmations)) {
       confirmations.forEach(function (c) {
@@ -64,6 +73,7 @@ function bindInbox() {
     }
     const changed = !chatDataEqual(inboxPendingCounts, next);
     inboxPendingCounts = next;
+    pendingRows = rows;
     return changed;
   }
   async function loadAllDecisionItems(ticket, currentPage, currentOffset, opt) {
@@ -95,7 +105,28 @@ function bindInbox() {
   function requireCurrent() {
     if (!confirmed) throw new Error(tc('inboxRefresh.retained'));
   }
+  let activityTimer;
+  function cancelActivityRead() {
+    clearTimeout(activityTimer);
+    activityTimer = undefined;
+  }
+  function scheduleActivityRead() {
+    if (activityTimer !== undefined) return;
+    // A parallel turn can invalidate this same owner view many times. Withdraw
+    // write authority and fence older reads now, even while collecting the burst.
+    ++sequence;
+    confirmed = false;
+    chatDataRender();
+    activityTimer = setTimeout(function () {
+      activityTimer = undefined;
+      if (!heldNeeded.has('inbox')) return;
+      const pending = loadDemanded();
+      if (pending) settleHold(pending);
+    }, 150);
+  }
   async function load() {
+    cancelActivityRead();
+    if (owner === null) return;
     started = true;
     waitingForSidebar = false;
     const ticket = ++sequence;
@@ -133,8 +164,13 @@ function bindInbox() {
       pages = decisions.status === 'fulfilled' ? decisions.value : null;
     if (
       pages &&
-      (owner === undefined || (pages[0].identity.ownerUserId === owner && pages[1].identity.ownerUserId === owner))
-    ) {
+      owner !== undefined &&
+      pages.some(function (page) {
+        return page?.identity?.ownerUserId !== owner;
+      })
+    )
+      return;
+    if (pages) {
       read = receiveProjectValue(read, pages[0], 'inbox', diff);
       handled = receiveProjectValue(handled, pages[1], 'inbox', diff);
       confirmed = true;
@@ -170,13 +206,26 @@ function bindInbox() {
     else if (!sidebarFirst()) settleHold(load());
   });
   api.on('session:changed', function (identity) {
+    cancelActivityRead();
+    const previousOwner = read?.identity?.ownerUserId ?? owner;
     owner = identity && identity.ownerUserId;
     ++sequence;
     confirmed = false;
+    // Retain read-only rows on a same-owner refresh, never across owners or sign-out.
+    if (owner === null || (owner !== undefined && owner !== previousOwner)) {
+      read = handled = conciergeThread = lastHandling = null;
+      allDecisions = [];
+      confirmations = [];
+      CS.ib.apPick = {};
+      CS.ib.open = null;
+      CS.ib.page = 1;
+      if (rebuildPendingCounts()) navStale();
+    }
     chatDataRender();
     if (heldNeeded.has('inbox')) return loadDemanded();
   });
   api.on('sources:needed', function (diff) {
+    if (!heldNeeded.has('inbox')) cancelActivityRead();
     if (diff.added.indexOf('inbox') < 0 || !heldNeeded.has('inbox')) return;
     const pending = loadDemanded();
     if (pending) settleHold(pending);
@@ -191,8 +240,12 @@ function bindInbox() {
     'cat-cafe:custody-offer-updated',
     'cat-cafe:user-mention-updated',
   ].forEach(function (event) {
-    api.on(event, function () {
-      if (heldNeeded.has('inbox')) return loadDemanded();
+    api.on(event, function (detail) {
+      if (!heldNeeded.has('inbox')) return;
+      // Explicit changes, including access revocation, always read immediately.
+      if (event === 'cat-cafe:entrusted-work-projection-invalidated' && !detail?.reason && !sidebarFirst())
+        return scheduleActivityRead();
+      return loadDemanded();
     });
   });
   function mentions(page) {
@@ -398,12 +451,14 @@ function bindInbox() {
   };
   A.cafeIbBatch = async function (d) {
     requireCurrent();
-    const ids = Object.keys(CS.ib.apPick).filter(function (id) {
-      return CS.ib.apPick[id];
+    const selection = CS.ib.apPick;
+    const ids = Object.keys(selection).filter(function (id) {
+      return selection[id];
     });
     for (const id of ids) {
       if ((await A.cafeIbDone({ id: id, res: d.res })) === false) return false;
-      delete CS.ib.apPick[id];
+      if (selection !== CS.ib.apPick) return false;
+      delete selection[id];
     }
     render(true);
   };
@@ -435,7 +490,11 @@ function bindInbox() {
     };
   }
   function historyRow(m, entity) {
-    return Object.assign({}, mentionRow(m), { ignored: entity === 'ibIgnored', handled: entity === 'ibBack' });
+    return Object.assign({}, mentionRow(m), {
+      title: m.content,
+      ignored: entity === 'ibIgnored',
+      handled: entity === 'ibBack',
+    });
   }
   VM.cafeInbox = function () {
     if (projectionNeeded) projectionNeeded.add('inbox');

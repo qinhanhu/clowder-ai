@@ -84,7 +84,7 @@ import {
 import { useCloudBindingRecovery } from '@/components/useCloudBindingRecovery';
 import { useCloudReply } from '@/components/useCloudReply';
 import { reconcileThreadWithServer } from '@/hooks/queue-reconciliation';
-import { cancelProjectedExecution, useActiveExecutionProjection } from '@/hooks/useActiveExecutionProjection';
+import { cancelProjectedExecutions, useActiveExecutionProjection } from '@/hooks/useActiveExecutionProjection';
 import { type CatData, refreshCatsNow, useCatData } from '@/hooks/useCatData';
 import { useChatHistory } from '@/hooks/useChatHistory';
 import { useCoCreatorConfig } from '@/hooks/useCoCreatorConfig';
@@ -102,18 +102,13 @@ import { useApprovalResult } from '@/lib/use-approval-result';
 import { useActiveExecutionStore } from '@/stores/activeExecutionStore';
 import { useChatStore } from '@/stores/chatStore';
 import { useInputHistoryStore } from '@/stores/inputHistoryStore';
-import { useSidebarProjectionStore } from '@/stores/sidebarProjectionStore';
 import { initSidebarWidth, useSidebarStore } from '@/stores/sidebarStore';
 import { useToastStore } from '@/stores/toastStore';
 import { API_URL, apiFetch, ensureApiSession } from '@/utils/api-client';
 import { type ApiSessionIdentity, apiSessionIdentity } from '@/utils/api-session-identity';
 import { createBrowserUuid } from '@/utils/browser-uuid';
 import { notifyHandledMentionRead } from '@/utils/mention-read-receipt';
-import {
-  invalidateSidebarProjection,
-  refreshSidebarThreadSnapshot,
-  scheduleSidebarBackgroundInvalidation,
-} from '@/utils/sidebar-thread-snapshot';
+import { invalidateSidebarProjection, refreshSidebarThreadSnapshot } from '@/utils/sidebar-thread-snapshot';
 import { invalidateThreadAttentionPreferences } from '@/utils/thread-attention-invalidation';
 import { composerInsertFromRecall, requestTrueRecall } from '@/utils/true-recall';
 import { getUserId } from '@/utils/userId';
@@ -198,10 +193,12 @@ import {
 } from './settings-actions';
 import { renameThreadTitleOptimistic } from './thread-rename';
 import type { ChatPort, ChatUiState, SidebarSnapshot } from './types';
+import { useChatHistoryWindow } from './useChatHistoryWindow';
 import { useConsoleCommandBindings } from './useConsoleCommandBindings';
 import { useBrakeBindings } from './useOpsBindings';
 import { useReplyBindings } from './useReplyBindings';
 import { type ComposerDraft, type DraftFile, useServerComposerDraft } from './useServerComposerDraft';
+import { useThreadReadReceipt } from './useThreadReadReceipt';
 import { WorkspaceXlsxPreviews } from './WorkspaceXlsxPreviews';
 
 const confirmRouting: RoutingConfirmation = (request) => window.clowderChat.confirm('routingRedirect', request);
@@ -486,18 +483,7 @@ function ChatBinding({
     socketConnected,
     need('chat.readonly') || need('chat.forwardingBlocked') || need('chat.updateRequired'),
   );
-  const [messageWindow, setMessageWindow] = useState<{ id: string; count: number }>();
-  const windowSize = messageWindow?.id === threadId ? messageWindow.count : 10;
-  const clipped = exportMids === undefined && history.messages.length > windowSize;
-  const viewportMessages = useMemo(
-    () => (clipped ? history.messages.slice(-windowSize) : history.messages),
-    [clipped, history.messages, windowSize],
-  );
-  const loadEarlier = useCallback(() => {
-    if (!clipped) return history.loadEarlier();
-    setMessageWindow({ id: threadId, count: windowSize + 20 });
-    return Promise.resolve(true);
-  }, [clipped, history.loadEarlier, threadId, windowSize]);
+  const { viewportMessages, clipped, loadEarlier } = useChatHistoryWindow(threadId, history, exportMids !== undefined);
   const surfaceMessages = useMemo(
     () =>
       exportMids === undefined
@@ -1258,52 +1244,11 @@ function ChatBinding({
     document.addEventListener('visibilitychange', changed);
     return () => document.removeEventListener('visibilitychange', changed);
   }, []);
-  const messageCount = history.messages.length;
-  const deliveredCount = history.messages.filter((m) => m.deliveredAt !== undefined).length;
-  const latestMessageId = history.messages.at(-1)?.id;
-  useEffect(() => {
-    if (exportMids !== undefined || !documentVisible || !engineMounted || !need('chat.messages')) return;
-    let live = true;
-    const generation = apiSessionIdentity.getSnapshot().generation;
-    void request<{ caughtUp: boolean; advanced: boolean; handledMention: boolean }>(
-      `/api/threads/${encodeURIComponent(threadId)}/read/latest`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      },
-    )
-      .then((receipt) => {
-        if (generation !== apiSessionIdentity.getSnapshot().generation) return;
-        // The request can commit a read even when the conversation that sent it has since closed.
-        if (!live && !receipt.advanced && !receipt.handledMention) return;
-        notifyHandledMentionRead(receipt);
-        const sidebarRow = useSidebarProjectionStore.getState().rows.find((row) => row.id === threadId);
-        // A no-op receipt with no stale attention has nothing to reconcile.
-        if (
-          receipt.caughtUp &&
-          receipt.advanced === false &&
-          !receipt.handledMention &&
-          !sidebarRow?.unreadCount &&
-          !sidebarRow?.hasUserMention
-        )
-          return;
-        scheduleSidebarBackgroundInvalidation('read_latest');
-      })
-      .catch((error) => console.debug('[PDL read receipt]', error));
-    return () => {
-      live = false;
-    };
-  }, [
+  useThreadReadReceipt(
     threadId,
-    messageCount,
-    deliveredCount,
-    latestMessageId,
-    documentVisible,
-    exportMids,
-    engineMounted,
-    need('chat.messages'),
-  ]);
+    history.messages,
+    exportMids === undefined && documentVisible && engineMounted && need('chat.messages'),
+  );
 
   const patchThread = async (
     id: string,
@@ -1733,7 +1678,7 @@ function ChatBinding({
             (!args.executionId || e.executionId === args.executionId) &&
             e.cancelability.state === 'cancelable',
         );
-        await Promise.all(runs.map((run) => cancelProjectedExecution(run)));
+        await cancelProjectedExecutions(runs);
         return;
       }
       case 'rename':

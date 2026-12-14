@@ -694,6 +694,32 @@ it.each([
   }
 });
 
+it('explains a hidden draft while the account is unconfirmed and restores the normal placeholder', async () => {
+  const { dom, w, data, push } = await boot(undefined, (data) => {
+    data.input = '';
+    data.connected = false;
+    data.composerOwnerPending = true;
+  });
+  const input = () => w.document.querySelector('#chat-input') as HTMLTextAreaElement;
+  try {
+    expect(input().disabled).toBe(true);
+    expect(input().placeholder).toContain('暂时隐藏草稿');
+    expect(input().value).toBe('');
+    data.composerOwnerPending = false;
+    push();
+    await w.__settled();
+    expect(input().placeholder).toBe('输入消息');
+    expect(input().disabled).toBe(false);
+    data.input = 'restored draft';
+    data.connected = true;
+    push();
+    await w.__settled();
+    expect(input().value).toBe('restored draft');
+  } finally {
+    dom.window.close();
+  }
+});
+
 it('dismisses the update notice for this document while keeping the chat read-only', async () => {
   const { dom, w, data, action, push } = await boot();
   const document: Document = w.document;
@@ -4772,6 +4798,7 @@ describe('unmodified runtime and project chat bindings', () => {
       forward.click();
       await w.__settled();
       expect(ui.modal).toMatchObject({ kind: 'forward', messageIds: ['reply-1'], selectionItems: [quote] });
+      expect(w.eval('VM.chatModal().title')).toBe('转发选中的文字');
       ui.modal!.to = 'other';
       ui.modal!.cats = ['codex'];
       await w.eval('FORMS.cafeModal()');
@@ -4906,6 +4933,31 @@ describe('unmodified runtime and project chat bindings', () => {
           undefined,
         ),
       );
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      dom.window.close();
+    }
+  });
+  it('completes a slash command with Tab without sending, losing the suffix or looking up a context', async () => {
+    const { dom, w, data, ui, action, errors } = await boot();
+    action.mockImplementation(async (name, args) => {
+      if (name === 'compose') {
+        data.input = args.v;
+        ui.pop = composerTrigger(args.v, Number(args.pos));
+      }
+    });
+    try {
+      const input = w.document.getElementById('chat-input');
+      input.focus();
+      input.value = '/reca tail';
+      input.setSelectionRange(5, 5);
+      input.dispatchEvent(new w.Event('input', { bubbles: true }));
+      await w.__settled();
+      expect(w.document.querySelector('[data-pop="chat.pop"]')?.textContent).toContain('/recall');
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { bubbles: true, key: 'Tab' }));
+      await w.__settled();
+      expect(data.input).toBe('/recall tail');
+      expect(action.mock.calls.some(([name]) => name === 'send' || name === 'cafeTypedPick')).toBe(false);
       expect(errors).not.toHaveBeenCalled();
     } finally {
       dom.window.close();
@@ -8451,6 +8503,7 @@ describe('unmodified runtime and project chat bindings', () => {
       ui.picked['reply-1'] = { text: true, blocks: {} };
       push();
       runInContext("A.modal({v:'forward',id:'multi'})", dom.getInternalVMContext());
+      expect(w.eval('VM.chatModal().title')).toBe('转发选中的 1 条消息');
       expect(w.document.querySelector('[data-pop="chat.modal"] .dialog-body')?.textContent).toContain('接收对话');
       expect(w.document.querySelector('form[data-form="cafeModal"] button[type="submit"]').disabled).toBe(true);
       const row = w.document.querySelector('[data-path="cs.modal.to"][data-v="target-thread"]');
@@ -8532,6 +8585,7 @@ describe('unmodified runtime and project chat bindings', () => {
         w.eval("A.modal({v:'forward',id:'msg',i:1})");
         await w.__settled();
         expect(ui.modal).not.toBeNull();
+        expect(w.eval('VM.chatModal().title')).toBe('转发这条消息');
         if (exit === 'cancel') w.document.querySelector('[data-act="close"][data-popup="chat.modal"]').click();
         else w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         await vi.waitFor(() => expect(ui.modal).toBeNull());
@@ -10555,6 +10609,7 @@ it('reads inbox confirmations and uses native mention revision coordinates for r
     await w.__settled();
     const restore = w.document.querySelector('[data-act="remove"][data-entity="ibIgnored"]');
     expect(restore).not.toBeNull();
+    expect(restore.closest('.lr-head')?.textContent).toContain(mention.content);
     restore.click();
     await vi.waitFor(() => expect(calls.some((c) => c.path.endsWith('/restore'))).toBe(true));
     await w.__settled();
@@ -11013,6 +11068,7 @@ describe('Agent Access detection readiness', () => {
           selectable: false,
           readiness: { status: 'login_required' },
         },
+        { id: 'setup', label: 'Installed pending setup', installed: true, selectable: false, requiresSetup: true },
         { id: 'ready', label: 'Ready without action', installed: true, selectable: true },
       ],
       partialFailures: [{ id: 'broken' }],
@@ -11034,6 +11090,10 @@ describe('Agent Access detection readiness', () => {
       const settingsAction = '[data-act="nativeReadinessAction"]';
       const clients = Array.from(w.document.querySelectorAll('[data-note="native-client"]') as NodeListOf<HTMLElement>);
       const blocked = clients.find((client) => client.textContent?.includes('Needs settings'));
+      const setup = clients.find((client) => client.textContent?.includes('Installed pending setup'));
+      expect(setup?.textContent).toContain('新成员需配置');
+      expect(setup?.querySelector(settingsAction)?.textContent).toBe('打开插件设置');
+      expect(setup?.querySelector('[data-act="nativeCopyLogin"]')).toBeNull();
       const ready = clients.find((client) => client.textContent?.includes('Ready without action'));
       const openSettings = blocked?.querySelector<HTMLButtonElement>(settingsAction);
       expect(openSettings?.textContent).toBe('打开插件设置');
@@ -12156,6 +12216,20 @@ describe('console sidebar group preference', () => {
     }
   });
 
+  it.each([true, false])('toggles favorites from the stored favorited flag (%s)', async (favorited) => {
+    const { dom, w, action, data } = await boot(undefined, (chat) => {
+      chat.threads[0] = { ...chat.threads[0], favorited };
+    });
+    try {
+      const id = data.threads[0].id;
+      await w.eval(`A.setStatus({entity:'thread',id:${JSON.stringify(id)},field:'fav'})`);
+      await w.__settled();
+      expect(action).toHaveBeenCalledWith('threadStatus', { id, field: 'fav', v: String(!favorited) }, undefined);
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('keeps group selection usable when local storage writes fail', async () => {
     const { dom, w, ui } = await boot();
     try {
@@ -13166,6 +13240,65 @@ it('loads an imported revision with theme-local names after the bundled release'
     expect(w.eval('window.importedThemeBooted')).toBe('imported');
     expect(w.eval('pdlThemes().active')).toBe('pkg:test-overlay');
     expect(w.document.getElementById('chat-input')).not.toBeNull();
+    expect(errors).not.toHaveBeenCalled();
+  } finally {
+    dom.window.close();
+  }
+});
+
+it('shares the paginated inbox snapshot with the bundled pending bar, ticks and jumps', async () => {
+  let selected = 'first';
+  const reads: number[] = [];
+  const { dom, w, errors } = await boot(undefined, undefined, undefined, {}, (port) => {
+    const get = port.get;
+    port.get = async (path, params) => {
+      if (path !== '/api/concierge/work/decisions') return get(path, params);
+      const handled = params?.mentionPeriod === 'handled';
+      const offset = Number(params?.offset ?? 0);
+      if (!handled) reads.push(offset);
+      const item = (id: string, threadId = 'pdl-test') => ({
+        decisionRef: id,
+        summary: 'Pending ' + id,
+        originalApprovalCard: {
+          cardRef: { threadId, messageId: id === 'first' ? 'reply-1' : 'mid-' + id, blockId: 'block-' + id },
+        },
+      });
+      return {
+        identity: { ownerUserId: 'owner' },
+        status: 'available',
+        page: { offset, limit: 20, hasMore: !handled && !offset },
+        items: handled
+          ? []
+          : offset
+            ? selected
+              ? [item(selected), item(selected)]
+              : []
+            : [item('elsewhere', 'other')],
+      };
+    };
+  });
+  try {
+    const pending = () => w.eval('VM.chatComposer()._ynPending');
+    await vi.waitFor(() => expect(pending()).toMatchObject({ count: 1, mid: 'reply-1' }));
+    const waiting = () => w.eval('VM.chatTicks().ticks.filter(t => t.wait).map(t => t.mid)');
+    expect(waiting()).toEqual(['reply-1']);
+    expect.soft(reads).toEqual([0, 20]);
+    reads.length = 0;
+    selected = 'second';
+    for (let i = 0; i < 6; i++) w.clowderChat.emit('cat-cafe:entrusted-work-projection-invalidated', {});
+    await vi.waitFor(() => expect(pending()).toMatchObject({ count: 1, mid: 'mid-second' }));
+    expect(waiting()).toEqual([]);
+    await w.__settled();
+    expect.soft(reads).toEqual([0, 20]);
+    expect(w.document.querySelector('.yn-pending-bar')?.textContent).toContain('Pending second');
+    w.eval('A.msgJump = function (d) { window.pendingJump = d; }');
+    await w.eval("A.ynPendingJump({id:'pdl-test'})");
+    expect(w.eval('window.pendingJump')).toEqual({ t: 'pdl-test', mid: 'mid-second', block: 'block-second' });
+    selected = '';
+    w.clowderChat.emit('cat-cafe:proposal-updated', {});
+    await w.__settled();
+    await vi.waitFor(() => expect(w.document.querySelector('.yn-pending-bar')).toBeNull());
+    expect(pending()).toMatchObject({ count: 0, mid: '' });
     expect(errors).not.toHaveBeenCalled();
   } finally {
     dom.window.close();

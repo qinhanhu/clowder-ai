@@ -271,13 +271,31 @@ function hostEnvironment(): Record<string, string> {
   );
 }
 
-function installEnvironment(root: string, registryOnly: boolean): Record<string, string> {
+// Only catalog closures have both canonical registry URLs and pinned SHA-512s.
+// Keep their download cache scoped to this archive. Every start still performs
+// a clean, script-free npm ci in a private directory with a fresh HOME.
+async function catalogDownloadCache(parent: string, digest: string): Promise<string | undefined> {
+  const path = resolve(parent, `.npm-cache-${packageDirectoryName(digest)}`);
+  try {
+    await mkdir(path, { mode: 0o700 });
+    return path;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return undefined;
+  }
+  const info = await lstat(path).catch(() => undefined);
+  if (!info?.isDirectory() || info.isSymbolicLink()) return undefined;
+  if (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0)) return undefined;
+  return path;
+}
+
+function installEnvironment(root: string, registryOnly: boolean, cache?: string): Record<string, string> {
   const home = resolve(root, '.npm-home');
   return {
     ...(registryOnly ? {} : hostEnvironment()),
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     ...(registryOnly ? { HOME: home } : {}),
-    npm_config_cache: resolve(home, 'cache'),
+    npm_config_cache: cache ?? resolve(home, 'cache'),
+    ...(cache ? { npm_config_prefer_offline: 'true', npm_config_logs_dir: resolve(home, 'logs') } : {}),
     ...(registryOnly ? { npm_config_registry: 'https://registry.npmjs.org/' } : {}),
     npm_config_ignore_scripts: 'true',
     npm_config_audit: 'false',
@@ -291,16 +309,30 @@ function defaultDependencyInstaller(npmBin: string, timeoutMs: number): BuiltinD
   return async ({ cwd, env }) => {
     try {
       const npm = resolveNpmInvocation(npmBin);
-      await execFileAsync(
-        npm.command,
-        [...npm.prefixArgs, 'ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'],
-        {
-          cwd,
-          env: { ...env },
-          timeout: timeoutMs,
-          maxBuffer: 8 * 1024 * 1024,
-        },
-      );
+      const install = (environment: Readonly<Record<string, string>>, timeout: number) =>
+        execFileAsync(
+          npm.command,
+          [...npm.prefixArgs, 'ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'],
+          { cwd, env: { ...environment }, timeout, maxBuffer: 8 * 1024 * 1024 },
+        );
+      const started = performance.now();
+      try {
+        await install(env, timeoutMs);
+      } catch (error) {
+        // Retry only a cached integrity failure, without resetting the time budget
+        // or changing the pinned shrinkwrap, registry or lifecycle-script policy.
+        const remaining = Math.floor(timeoutMs - (performance.now() - started));
+        const stderr = isRecord(error) && typeof error.stderr === 'string' ? error.stderr : '';
+        const privateCache = resolve(cwd, '.npm-home', 'cache');
+        if (
+          env.npm_config_cache === privateCache ||
+          env.npm_config_prefer_offline !== 'true' ||
+          remaining <= 0 ||
+          !/\bcode EINTEGRITY\b/.test(stderr)
+        )
+          throw error;
+        await install({ ...env, npm_config_cache: privateCache, npm_config_prefer_offline: 'false' }, remaining);
+      }
     } catch (error) {
       throw new BuiltinPluginPackageMaterializationError(
         'DEPENDENCY_INSTALL_FAILED',
@@ -375,7 +407,10 @@ export class FilesystemBuiltinPluginPackageMaterializer implements BuiltinPlugin
       }
       if (dependencyCount > 0 && shippedDependencyRoot === undefined) {
         const shrinkwrap = await readDependencyShrinkwrap(located.rootDir, packageJson, registryOnly);
-        const env = installEnvironment(root, registryOnly);
+        const cache = registryOnly
+          ? await catalogDownloadCache(this.materializationsRoot, input.packageDigest)
+          : undefined;
+        const env = installEnvironment(root, registryOnly, cache);
         if (registryOnly) await mkdir(env.HOME, { recursive: true, mode: 0o700 });
         await writeFile(
           resolve(root, 'package.json'),

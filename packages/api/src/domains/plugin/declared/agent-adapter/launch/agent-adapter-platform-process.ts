@@ -199,12 +199,15 @@ export function launchPlatformAgentAdapterProcess(
 export function createUnixProviderHost(
   dataDir = resolveCatCafeDataRoot(),
   execution?: CliExecutionOwnerRef,
-): WindowsProviderHost {
+): WindowsProviderHost & { readonly launched: boolean } {
   const ownerDataDir = resolveCatCafeDataRoot(dataDir);
   let child: ChildProcess | undefined;
   let closed: Promise<void> | undefined;
   let supervisorExited = false;
   return {
+    get launched() {
+      return child?.pid !== undefined;
+    },
     job: {
       v: 1,
       jobName: '',
@@ -267,10 +270,13 @@ export function createUnixProviderHostScope(options: {
   execution: WindowsProviderHostScope['execution'];
   dataDir?: string;
 }): WindowsProviderHostScope {
-  const hosts: WindowsProviderHost[] = [];
+  const hosts: ReturnType<typeof createUnixProviderHost>[] = [];
   let closing = false;
   return {
     execution: options.execution,
+    get hasSupervisedProcess() {
+      return hosts.some((host) => host.launched);
+    },
     async take() {
       if (closing) throw new Error('unix_provider_scope_closing');
       const host = createUnixProviderHost(options.dataDir, options.execution);

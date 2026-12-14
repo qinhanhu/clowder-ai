@@ -1504,6 +1504,17 @@ export const threadsRoutes: FastifyPluginAsync<ThreadsRoutesOptions> = async (ap
       reply.status(404);
       return { error: 'Thread not found' };
     }
+    // Invalidate the editor's other open surfaces, including those outside this thread's room.
+    // Readers fetch the canonical sidebar state for pins, favorites and labels.
+    if (title !== undefined || pinned !== undefined || favorited !== undefined || labels !== undefined) {
+      const owner = resolveStrictUserId(request);
+      if (owner) {
+        opts.socketManager?.emitToUser(owner, 'thread_updated', {
+          threadId: id,
+          ...(title !== undefined ? { title: updated.title } : {}),
+        });
+      }
+    }
     return sanitizeThreadForResponse(updated, patchUserId);
   });
 

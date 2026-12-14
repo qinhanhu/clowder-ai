@@ -53,6 +53,88 @@ it('reuses a completed generation instead of re-reading it on every lifecycle up
   await waitFor(() => expect(generationCalls()).toHaveLength(2));
 });
 
+it('continues after a failed first wave and retries only the missing generation notices', async () => {
+  vi.mocked(apiFetch).mockReset();
+  let fail = true;
+  vi.mocked(apiFetch).mockImplementation(async (path) => {
+    const id = String(path).split('/').at(-2)!;
+    return fail && ['g1', 'g2', 'g3', 'g4'].includes(id)
+      ? Response.json({ error: 'temporarily unavailable' }, { status: 503 })
+      : Response.json({ messageIds: ['input-' + id], hasAppendedInputs: false, complete: true });
+  });
+  const messages = Array.from({ length: 6 }, (_, i) => generationMessage('g' + (i + 1)));
+  const flushFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  let data = dataWith(messages);
+  const hook = renderHook(() => useMessageSourceBindings(data, true));
+  await flushFrame();
+  expect(hook.result.current.data.error).toBeTruthy();
+  expect(generationCalls()).toHaveLength(6);
+  expect(Object.keys(hook.result.current.data.records.generations).sort()).toEqual(['g5', 'g6']);
+
+  fail = false;
+  data = dataWith([...messages, { ...fixtureData().messages[0]!, id: 'next' }]);
+  await act(hook.rerender);
+  await flushFrame();
+  expect(Object.keys(hook.result.current.data.records.generations)).toHaveLength(6);
+  expect(hook.result.current.data.error).toBeNull();
+  expect(generationCalls()).toHaveLength(10);
+});
+
+it('removes a failed changed notice without losing the other member notice', async () => {
+  vi.mocked(apiFetch).mockReset();
+  vi.mocked(apiFetch).mockImplementation(async () =>
+    Response.json({ messageIds: ['published'], hasAppendedInputs: false, complete: true }),
+  );
+  const sibling = generationMessage('sibling');
+  let data = dataWith([generationMessage('target', 1, 'processing'), sibling]);
+  const hook = renderHook(() => useMessageSourceBindings(data, true));
+  await waitFor(() => expect(hook.result.current.data.records.generations.target?.complete).toBe(true));
+
+  vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ error: 'missing' }, { status: 404 }));
+  data = dataWith([generationMessage('target', 2, 'completed'), sibling]);
+  await act(hook.rerender);
+  await waitFor(() => expect(hook.result.current.data.error).toBeTruthy());
+  expect(hook.result.current.data.records.generations.target).toBeUndefined();
+  expect(hook.result.current.data.records.generations.sibling?.messageIds).toEqual(['published']);
+  expect(generationCalls()).toHaveLength(3);
+});
+
+it('retains a separately verified work after a generation request fails', async () => {
+  const generation = Promise.withResolvers<Response>();
+  const artifact = { type: 'video', name: 'Verified clip', catId: 'codex', createdAt: 1 };
+  vi.mocked(apiFetch)
+    .mockReset()
+    .mockImplementation(async (path) =>
+      String(path).startsWith('/api/works/resolve-file?') ? Response.json({ artifact }) : generation.promise,
+    );
+  const data = dataWith([
+    {
+      ...generationMessage('source'),
+      extra: {
+        rich: {
+          v: 1,
+          blocks: [
+            {
+              v: 1,
+              id: 'video',
+              kind: 'file',
+              fileName: 'clip.mp4',
+              url: '/api/workspace/file/raw?worktreeId=fixture&path=clip.mp4',
+            },
+          ],
+        },
+      },
+    },
+  ]);
+  const hook = renderHook(() => useMessageSourceBindings(data, true));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    generation.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
+  });
+  expect(hook.result.current.data.error).toBeTruthy();
+  expect(hook.result.current.data.records.works['source:video']).toMatchObject(artifact);
+});
+
 it('keeps a failed generation retryable when its lifecycle moves again', async () => {
   vi.mocked(apiFetch).mockReset();
   let fail = true;

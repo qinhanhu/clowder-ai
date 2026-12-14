@@ -1157,7 +1157,9 @@ export function createAgentAdapterSessionProvider(
         () => (signal?.aborted ? undefined : nativeExitDiagnostic),
         () => (signal?.aborted ? undefined : nativeExitDetail),
         {
-          nativeBinding: onNativeBound,
+          // The Worker may open its native process during the first stream read.
+          // Resolve the listener when the validated binding arrives.
+          nativeBinding: async (id) => onNativeBound?.(id),
           ...(options.acceptsNativeTurnEvidence ? { nativeEvidenceCurrent: () => !signal?.aborted } : {}),
           ...(hostAcpCompatibility
             ? {

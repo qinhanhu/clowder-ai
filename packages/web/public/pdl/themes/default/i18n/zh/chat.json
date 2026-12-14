@@ -377,6 +377,7 @@
       "uploading": "附件还在上传"
     },
     "inputPlaceholder": {
+      "session": "正在确认账号，暂时隐藏草稿",
       "true": "悄悄话",
       "false": "输入消息"
     },

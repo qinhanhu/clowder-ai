@@ -208,6 +208,7 @@ export interface ModulePluginRuntimeOptions {
   readonly threads?: PluginThreadProjectionDeps & {
     readonly invocationSource?: import('../../host-surface/plugin-thread-host.js').PluginThreadInvocationSource;
     readonly archiveSource?: PluginSessionArchiveSource;
+    readonly scheduledStoredRead?: (instanceId: string, packageDigest: string) => AbortSignal | undefined;
     readonly threadDeepLinkUrl: (threadId: string) => string;
     readonly threadStore: IThreadStore;
     readonly ownerUserId: string;
@@ -435,15 +436,19 @@ export class ModulePluginRuntime implements BundledPluginRuntime {
         async () => assertActivation(),
       );
       const threadServices = this.options.threads;
+      const archiveRead = allowsSessionArchiveRead(packageRecord);
       const threads = threadServices
         ? {
             ...createPluginThreadHost({
               ...threadServices,
+              scheduledStoredRead: archiveRead
+                ? () => threadServices.scheduledStoredRead?.(pluginInstanceId, packageRecord.packageDigest)
+                : undefined,
               pluginInstanceId,
               pluginId: packageRecord.pluginId,
               assertCurrent: assertActivation,
             }),
-            ...(threadServices.archiveSource && allowsSessionArchiveRead(packageRecord)
+            ...(threadServices.archiveSource && archiveRead
               ? createPluginSessionArchiveHost({
                   source: threadServices.archiveSource,
                   threadStore: threadServices.threadStore,

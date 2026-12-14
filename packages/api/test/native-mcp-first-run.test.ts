@@ -2,7 +2,7 @@ import './helpers/setup-cat-registry.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
@@ -134,6 +134,54 @@ test('unreadable capability data stays unreadable without a permissive fallback'
     assert.deepEqual(await initializeFirstRunCapabilities(project, binary, {}), { status: 'unreadable' });
     assert.equal(await readFile(file, 'utf8'), bytes);
   }
+});
+
+test('a linked Desktop build can seed only its own isolated first-run collaboration registry', async (t) => {
+  const { root, project, binary } = await fixture(t);
+  await writeFile(join(binary, '.git'), 'gitdir: ../main/.git/worktrees/next\n');
+  const env = {
+    CAT_CAFE_DESKTOP_INSTANCE_ROOT: root,
+    CAT_CAFE_CONFIG_ROOT: project,
+    CAT_CAFE_WORKSPACE_ROOT: project,
+    CAT_CAFE_RUNTIME_ROOT: binary,
+  };
+  const shared = join(root, 'shared');
+  assert.equal((await initializeFirstRunCapabilities(shared, binary, env)).status, 'read_only');
+  assert.equal(existsSync(shared), false);
+  for (const override of [
+    { CAT_CAFE_DEPLOYMENT_ID: 'alpha' },
+    { CAT_CAFE_CONFIG_ROOT: shared },
+    { CAT_CAFE_WORKSPACE_ROOT: shared },
+    { CAT_CAFE_RUNTIME_ROOT: shared },
+  ]) {
+    assert.equal((await initializeFirstRunCapabilities(project, binary, { ...env, ...override })).status, 'read_only');
+  }
+  assert.equal((await initializeFirstRunCapabilities(project, binary, env)).status, 'initialized');
+  const config = await readCapabilitiesConfig(project);
+  assert.ok(config && resolveServersForCat(config, 'codex').some((server) => server.name === 'cat-cafe-collab'));
+  assert.equal(await readImplicitStartupCapabilities(project, binary, env), null);
+  await writeCapabilitiesConfig(project, { version: 2, capabilities: [] });
+  assert.equal((await initializeFirstRunCapabilities(project, binary, env)).status, 'preserved');
+  assert.deepEqual((await readCapabilitiesConfig(project))?.capabilities, []);
+});
+
+test('an isolated linked Desktop build never seeds a redirected registry', async (t) => {
+  const { root, binary } = await fixture(t);
+  await writeFile(join(binary, '.git'), 'gitdir: ../main/.git/worktrees/next\n');
+  const instance = join(root, 'instance');
+  const project = join(instance, 'project');
+  const shared = join(root, 'shared');
+  await mkdir(project, { recursive: true });
+  await mkdir(shared);
+  await symlink(shared, join(project, '.cat-cafe'), 'junction');
+  const env = {
+    CAT_CAFE_DESKTOP_INSTANCE_ROOT: instance,
+    CAT_CAFE_CONFIG_ROOT: project,
+    CAT_CAFE_WORKSPACE_ROOT: project,
+    CAT_CAFE_RUNTIME_ROOT: binary,
+  };
+  assert.equal((await initializeFirstRunCapabilities(project, binary, env)).status, 'read_only');
+  assert.equal(existsSync(join(shared, 'capabilities.json')), false);
 });
 
 test('alpha cannot create a registry, directory, CLI config or lock file', async (t) => {

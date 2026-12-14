@@ -892,7 +892,7 @@ it('re-projects temporary review mark label and range immediately via INPUTS.wor
     onRender: () => {},
     formDraft: () => {},
     panelShown: () => false,
-    document: { addEventListener: () => {} },
+    document: { documentElement: { lang: 'zh-CN' }, addEventListener: () => {} },
     chatPort: {
       action: (name: string, args: Record<string, string>) =>
         act(() => hook.result.current.action(name as never, args)),

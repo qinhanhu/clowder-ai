@@ -310,6 +310,28 @@ it('holds quick-start model values in an existing projection without issuing a c
   }
 });
 
+it('switches the settings navigation and general controls between English and Chinese', async () => {
+  const { dom, w } = await boot();
+  try {
+    w.eval("go('system')");
+    await w.__settled();
+    for (const [lang, heading, label, accounts] of [
+      ['en', 'System settings', 'Interface language', 'Accounts and sign-in'],
+      ['zh-Hans', '系统配置', '界面语言', '账户与登录'],
+    ]) {
+      w.eval(`CHANGES.sysPick({target:{dataset:{k:'lang'},value:${JSON.stringify(lang)}}})`);
+      await w.__settled();
+      expect(w.eval('VM.system().v.lang')).toBe(lang);
+      expect(w.document.documentElement.lang).toBe(lang === 'en' ? 'en' : 'zh-CN');
+      expect(w.eval("tc('system.language')")).toBe(label);
+      expect(w.eval("tc('env.title')")).toBe(heading);
+      expect(w.eval("tc('accounts.title')")).toBe(accounts);
+    }
+  } finally {
+    dom.window.close();
+  }
+});
+
 it('tracks push draft edits through the state read by its view without writing server configuration', async () => {
   const { dom, w, get, post, action } = await boot();
   const original = get.getMockImplementation()!;
@@ -1932,6 +1954,8 @@ describe('r136 setting owners through copied views', () => {
       w.eval("go('skills')");
       await w.__settled();
       expect(w.document.querySelector('[data-view="page.skills"]')?.textContent).toContain('Actual skill');
+      expect(w.document.querySelector('[data-view="page.skills"]')?.textContent).toContain('缺少依赖 · 3 个 MCP');
+      expect.soft(w.eval('VM.skills().mount.n')).toBe(1);
       await w.eval("CHANGES.capProject({target:{value:'/workspace/fixture'}})");
       await w.__settled();
       await w.eval("A.setStatus({entity:'mcpCat',id:'mcp-one|codex',v:'false'})");
@@ -1948,6 +1972,7 @@ describe('r136 setting owners through copied views', () => {
       w.eval("go('skill-0')");
       await w.__settled();
       expect(w.document.querySelector('[data-view="page.skill"]')?.textContent).toContain('Owner skill');
+      expect.soft(w.eval('VM.skill().mounted')).toBe(1);
       expect(w.eval('VM.skill().issues.dep')).toEqual([
         {
           code: 'dep',
@@ -3269,7 +3294,9 @@ it('projects E/F capability health, mounts, drift and managed MCP access from ow
         ? { skills: [] }
         : name === '/api/mount-rules'
           ? { rules: mountRules }
-          : original(name, params),
+          : name === '/api/rules/skill/skill-one'
+            ? { path: 'skills/skill-one/SKILL.md', content: '# Owner skill' }
+            : original(name, params),
   );
   post.mockImplementation(async (_name, _params, body) => ({
     projectRoot: (body as { projectPath?: string }).projectPath || '/workspace/global',
@@ -3290,6 +3317,7 @@ it('projects E/F capability health, mounts, drift and managed MCP access from ow
       batchEnabled: true,
       readState: '',
       summary: { allMounted: false, registrationConsistent: true },
+      mount: { n: 1, scope: 'global' },
       sync: { projectCount: 1 },
       items: [
         {
@@ -3330,6 +3358,9 @@ it('projects E/F capability health, mounts, drift and managed MCP access from ow
     await w.eval("CHANGES.capProject({target:{value:'/workspace/fixture'}})");
     await w.__settled();
     expect(w.eval('VM.skills().items[0].mounts[0]')).toMatchObject({ name: 'codex', on: true, broken: true });
+    w.eval("go('skill-0')");
+    await w.__settled();
+    expect(w.eval('VM.skill().mounted')).toBe(0);
     expect(action.mock.calls.some(([name]) => name === 'capabilitySave')).toBe(false);
     expect(errors).not.toHaveBeenCalled();
   } finally {

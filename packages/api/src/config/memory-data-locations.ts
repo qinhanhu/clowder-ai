@@ -1,3 +1,4 @@
+import { lstat, opendir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -41,4 +42,41 @@ export function resolveMemoryDataLocations(config: {
     eventDbPath: eventPath === ':memory:' ? eventPath : resolve(eventPath),
     globalDbPath: globalPath === ':memory:' ? globalPath : resolve(globalPath),
   };
+}
+
+// The memory worker creates empty projection directories on first run, but opens
+// a global database only if it already exists. Preserve errors and existing data.
+async function hasProjectionInput(path: string, ignoreEmptyDirectory = false): Promise<boolean> {
+  try {
+    const entry = await lstat(path);
+    if (!ignoreEmptyDirectory || !entry.isDirectory()) return true;
+    const directory = await opendir(path);
+    try {
+      return (await directory.read()) !== null;
+    } finally {
+      await directory.close();
+    }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+/** Don't request the optional global rebuild for a new, project-only installation. */
+export async function activeMemoryDataLocations(
+  data: MemoryDataLocations | undefined,
+  pluginDataPath: string,
+): Promise<MemoryDataLocations | undefined> {
+  if (!data?.globalKnowledge || data.globalDbPath !== join(data.dataDir, 'global_knowledge.sqlite')) return data;
+  const { globalKnowledge, ...projectData } = data;
+  if (await hasProjectionInput(data.globalDbPath)) return data;
+  const inputs = await Promise.all([
+    hasProjectionInput(join(pluginDataPath, 'global_knowledge.sqlite')),
+    hasProjectionInput(globalKnowledge.skillsRoot),
+    hasProjectionInput(globalKnowledge.memoryRoot),
+    ...[data.dataDir, pluginDataPath].flatMap((base) => [
+      hasProjectionInput(join(base, 'distilled-truths'), true),
+      hasProjectionInput(join(base, 'library', 'domain-personal-memory'), true),
+    ]),
+  ]);
+  return inputs.some(Boolean) ? data : projectData;
 }

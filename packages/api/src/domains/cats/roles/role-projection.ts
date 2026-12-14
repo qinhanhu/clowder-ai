@@ -1,4 +1,5 @@
 import { type CatCafeConfig, type CatCarrier, type CatConfig, type ClientId, createCatId } from '@cat-cafe/shared';
+import { hasCodexAppServerBinding } from '../../plugin/declared/agent-adapter-official-clients.js';
 import { projectMemberIdentitySources } from './member-identity-sources.js';
 
 type CarrierCompatInput = {
@@ -71,6 +72,20 @@ export function toAllCatConfigs(config: CatCafeConfig): Record<string, CatConfig
       // F167 Phase E (KD-20): variant restrictions override breed (no merge);
       // undefined (omitted) inherits breed-level restrictions.
       const restrictions = variant.restrictions ?? breed.restrictions;
+      const carrier = resolveCatCarrier(variant as CarrierCompatInput);
+      // Older native Codex catalogs stored Fast as a raw CLI assignment. Consume only
+      // that exact legacy shape. App Server must still reject all other raw overrides.
+      const legacyPriority =
+        carrier === 'app_server' &&
+        variant.configurationSource === 'native_tool' &&
+        !variant.accountRef &&
+        !variant.agentProvider &&
+        variant.cli?.command === 'codex' &&
+        (variant.cli.serviceTier === undefined || variant.cli.serviceTier === 'fast') &&
+        variant.cliConfigArgs?.length === 1 &&
+        variant.cliConfigArgs[0] === 'service_tier="priority"' &&
+        hasCodexAppServerBinding({ clientId: variant.clientId, carrier });
+      const cli = legacyPriority ? { ...variant.cli, serviceTier: 'fast' as const } : variant.cli;
       const projectedCommandArgs =
         variant.commandArgs ??
         (variant.clientId === 'antigravity' && variant.cli?.defaultArgs && variant.cli.defaultArgs.length > 0
@@ -101,17 +116,17 @@ export function toAllCatConfigs(config: CatCafeConfig): Record<string, CatConfig
         ...(variant.agentProvider !== undefined ? { agentProvider: variant.agentProvider } : {}),
         ...(variant.accountBindingMode ? { accountBindingMode: variant.accountBindingMode } : {}),
         clientId: variant.clientId as ClientId, // #252: Zod now accepts any string; downstream switch/case has default branches
-        carrier: resolveCatCarrier(variant as CarrierCompatInput),
+        carrier,
         defaultModel: variant.defaultModel,
         ...(variant.executionApproval ? { executionApproval: variant.executionApproval } : {}),
         mcpSupport: variant.mcpSupport,
         ...(variant.env ? { env: { ...variant.env } } : {}),
         ...(variant.agyProfile != null ? { agyProfile: variant.agyProfile } : {}),
         ...(projectedCommandArgs != null ? { commandArgs: projectedCommandArgs } : {}),
-        ...(variant.cliConfigArgs != null && variant.cliConfigArgs.length > 0
+        ...(!legacyPriority && variant.cliConfigArgs != null && variant.cliConfigArgs.length > 0
           ? { cliConfigArgs: [...variant.cliConfigArgs] }
           : {}),
-        ...(variant.cli != null ? { cli: variant.cli } : {}),
+        ...(cli != null ? { cli } : {}),
         ...(variant.provider != null ? { provider: variant.provider } : {}),
         ...(variant.contextWindow != null ? { contextWindow: variant.contextWindow } : {}),
         ...(variant.voiceConfig != null ? { voiceConfig: variant.voiceConfig } : {}),

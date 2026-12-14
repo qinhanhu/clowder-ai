@@ -3,7 +3,63 @@ import { test } from 'node:test';
 import { MessageStore } from '../../../dist/domains/cats/services/stores/ports/MessageStore.js';
 import { ThreadStore } from '../../../dist/domains/cats/services/stores/ports/ThreadStore.js';
 import { withPluginCallContext } from '../../../dist/domains/plugin/carrier/plugin-call-context.js';
+import { withScheduledAction } from '../../../dist/domains/plugin/carrier/plugin-schedule-context.js';
 import { createMemorySourceHost } from '../../../dist/domains/plugin/host-surface/memory/memory-source-host.js';
+
+test('scheduled memory indexing can check liveness but has no conversation identity or read authority', async () => {
+  const pluginInstanceId = 'memory-fixture';
+  const controller = new AbortController();
+  let active = true;
+  let admitted = true;
+  const port = createMemorySourceHost({
+    threadStore: new ThreadStore(),
+    messageStore: new MessageStore(),
+    pluginInstanceId,
+    scheduledIndexRead: () => (admitted ? controller.signal : undefined),
+    assertActivation() {
+      if (!active) throw new Error('retired activation');
+    },
+  });
+  const occurrence = {
+    pluginInstanceId,
+    method: 'threadIndex.refreshPending',
+    contributionId: 'thread-index',
+    occurrenceId: 'fixture-occurrence',
+    timeZone: 'UTC',
+    signal: controller.signal,
+  };
+  await assert.rejects(port.assertCurrent(), /memory_source_access_denied/);
+  await withScheduledAction({ ...occurrence, pluginInstanceId: 'other' }, async () => {
+    await assert.rejects(port.assertCurrent(), /memory_source_access_denied/);
+  });
+  for (const override of [{ method: 'other' }, { contributionId: 'other' }, { signal: new AbortController().signal }]) {
+    await withScheduledAction({ ...occurrence, ...override }, async () => {
+      await assert.rejects(port.assertCurrent(), /memory_source_access_denied/);
+    });
+  }
+  await withScheduledAction(occurrence, async () => {
+    await port.assertCurrent();
+    admitted = false;
+    await assert.rejects(port.assertCurrent(), /memory_source_access_denied/);
+    admitted = true;
+    await assert.rejects(port.caller(), /memory_source_access_denied/);
+    await assert.rejects(port.canReadThread('default'), /memory_source_access_denied/);
+    await assert.rejects(port.readMessage('default', 'message'), /memory_source_access_denied/);
+    const revoked = {
+      assertCurrent: async () => {
+        throw new Error('revoked caller');
+      },
+    };
+    await withPluginCallContext(pluginInstanceId, revoked, async () => {
+      await assert.rejects(port.assertCurrent(), /revoked caller/);
+    });
+    active = false;
+    await assert.rejects(port.assertCurrent(), /retired activation/);
+    active = true;
+    controller.abort(new Error('occurrence ended'));
+    await assert.rejects(port.assertCurrent(), /occurrence ended/);
+  });
+});
 
 test('message availability is status-only and respects exact owner scope in the shared default thread', async () => {
   const threadStore = new ThreadStore();

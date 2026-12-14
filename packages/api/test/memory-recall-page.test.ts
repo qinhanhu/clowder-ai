@@ -5,6 +5,76 @@ import type { Thread } from '../src/domains/cats/services/stores/ports/ThreadSto
 import { memoryPageReadRoutes } from '../src/routes/memory-page-read.js';
 import type { RecallStatsReader } from '../src/routes/memory-recall-stats.js';
 
+test('Recall waits for a pending restart only on a validated owner request and rechecks the session', async (t) => {
+  const app = Fastify();
+  t.after(() => app.close());
+  let revoked = false;
+  let revokeOnWait = false;
+  let disconnect = false;
+  let abortRead: () => void;
+  let cancelled = false;
+  let rejectWait = false;
+  let waits = 0;
+  let reads = 0;
+  app.addHook('preHandler', async (request) => {
+    request.sessionUserId = request.headers['x-user'] === 'other' ? 'other' : 'owner';
+    abortRead = () => request.raw.emit('aborted');
+    request.assertSessionCurrent = () => {
+      if (revoked) throw new Error('session changed');
+    };
+  });
+  await app.register(memoryPageReadRoutes, {
+    ownerUserId: 'owner',
+    waitForRecallStartup: async (signal) => {
+      waits++;
+      signal.throwIfAborted();
+      await Promise.resolve();
+      if (revokeOnWait) revoked = true;
+      if (disconnect) {
+        abortRead();
+        cancelled = signal.aborted;
+      }
+      if (rejectWait) throw new Error('startup cancelled');
+    },
+    recallProvider: {
+      async attempt() {
+        reads++;
+        if (!waits) return { status: 'failed', effect: 'not_started' };
+        return {
+          status: 'returned',
+          value: {
+            days: 0,
+            from: 0,
+            to: Date.now(),
+            readStatus: 'ready',
+            records: [],
+            replies: [],
+            replyCursors: {},
+            next: null,
+          },
+        };
+      },
+    },
+  });
+  const url = '/api/memory/recall?days=0&threadId=mine';
+  assert.equal((await app.inject({ url, headers: { 'x-user': 'other' } })).statusCode, 403);
+  assert.equal((await app.inject(url + '&limit=101')).statusCode, 400);
+  assert.equal(waits, 0);
+  assert.equal((await app.inject(url)).statusCode, 200);
+  assert.equal(waits, 1);
+  revokeOnWait = true;
+  assert.equal((await app.inject(url)).statusCode, 503);
+  revokeOnWait = false;
+  revoked = false;
+  disconnect = true;
+  assert.equal((await app.inject(url)).statusCode, 503);
+  assert.equal(cancelled, true);
+  disconnect = false;
+  rejectWait = true;
+  assert.equal((await app.inject(url)).statusCode, 503);
+  assert.equal(reads, 1);
+});
+
 test('Recall stats passes only canonically revalidated threads and the exact requested window to memory', async (t) => {
   const app = Fastify();
   t.after(() => app.close());

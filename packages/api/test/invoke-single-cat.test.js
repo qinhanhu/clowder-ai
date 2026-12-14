@@ -7442,6 +7442,40 @@ describe('invokeSingleCat audit events (P1 fix)', () => {
     };
   }
 
+  for (const reason of ['user_cancel', 'cancel_all', 'timeout']) {
+    it(`drained provider records the host stop outcome for ${reason}`, async () => {
+      const fixture = lifecycleDeliveryFixture(`thread-stop-${reason}`);
+      const stop = new AbortController();
+      const service = {
+        l0CompilerFn: dummyL0CompilerFn,
+        cancellationMode: 'drain',
+        async *invoke(prompt, options) {
+          await options.beforeProviderLaunch(lifecycleRequest(prompt));
+          stop.abort(reason);
+          yield {
+            type: 'done',
+            catId: 'opus',
+            timestamp: Date.now(),
+            providerOutcome: 'cancelled',
+            errorCode: 'cancelled',
+          };
+        },
+      };
+      const events = await collect(
+        invokeSingleCat(
+          { ...fixture.deps, transcriptWriter: captureLifecycleGenerations(fixture) },
+          { ...fixture.params, signal: stop.signal, service },
+        ),
+      );
+      assert.equal(events.find((event) => event.type === 'done')?.errorCode, reason);
+      const terminals = fixture.durable.filter((event) => event.type === 'request_generation_terminal');
+      assert.deepEqual(
+        terminals.map((event) => event.outcome),
+        [reason === 'timeout' ? 'error' : 'cancelled'],
+      );
+    });
+  }
+
   it('F317 Live follow-ups retain the accepted output fence and exact rejected receipts without repeating bootstrap contributions', async () => {
     const fixture = lifecycleDeliveryFixture('thread-live-input');
     const service = {

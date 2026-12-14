@@ -211,13 +211,7 @@ export function buildReplayChatMessages(events: ReplayEvent[]): ReplayChatMessag
     activeAssistantIndex = messages.length - 1;
   }
 
-  return messages.map((message) => {
-    if (message.type !== 'assistant' || message.content.trim()) return message;
-    const summaries = [
-      ...(message.toolEvents ?? []).map((tool) => `调用工具：${tool.name}`),
-      ...(message.thinking ? ['内部思考完成'] : []),
-      ...(message.cliStdout ? ['命令输出已记录'] : []),
-    ];
-    return summaries.length ? { ...message, content: summaries.join(' · ') } : message;
-  });
+  // Execution details already render tools, thinking and stdout. Only real speech
+  // belongs in content, which the player also uses as the stream speech track.
+  return messages;
 }

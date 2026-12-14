@@ -43,7 +43,13 @@ function bindPluginSpaces() {
       })
       .finally(function () {
         initialSetupRead = undefined;
-        if (watchingInitialSetup && initialSetup && initialSetup.status !== 'complete') {
+        // Older Hosts omit retryScheduled. Keep observing their automatic retries.
+        if (
+          watchingInitialSetup &&
+          initialSetup &&
+          initialSetup.status !== 'complete' &&
+          (initialSetup.status === 'idle' || initialSetup.status === 'running' || initialSetup.retryScheduled !== false)
+        ) {
           initialSetupTimer = setTimeout(refreshInitialSetup, 2_000);
         }
       });
@@ -569,10 +575,22 @@ function bindPluginSpaces() {
   VM.ext = function () {
     if (navArg('pluginId')) S.extSel = ownerPluginId(navArg('pluginId'));
     const category = S.extCategory || 'all';
+    const needsRetry = initialSetup?.status === 'partial' || initialSetup?.status === 'failed';
+    const incompatible = needsRetry
+      ? (initialSetup.failed || [])
+          .filter(function (failure) {
+            return failure.reason === 'incompatible-manifest';
+          })
+          .map(function (failure) {
+            return pluginRows().find((item) => item.pluginId === failure.pluginId)?.displayName || failure.pluginId;
+          })
+          .join(', ')
+      : '';
     const setup = initialSetup && {
       ...initialSetup,
       running: initialSetup.status === 'running',
-      needsRetry: initialSetup.status === 'partial' || initialSetup.status === 'failed',
+      incompatible,
+      needsRetry: needsRetry && !incompatible,
     };
     if (!loaded)
       return { load: load, q: S.extQuery || '', scope: S.extScope || 'all', category, browserGroups: [], setup };

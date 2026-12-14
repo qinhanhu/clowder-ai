@@ -5,6 +5,36 @@ import { chatModels, composerTrigger, evidenceMessageCards, memberRunners } from
 import { fixtureData, fixtureUi } from './chat-fixture';
 
 describe('chat contract projections', () => {
+  it.each([
+    { name: 'provider time longer than this response', reported: 24222, end: 30079, expected: 10079 },
+    { name: 'no provider time', reported: undefined, end: 24704, expected: 4704 },
+    { name: 'zero elapsed time', reported: 923, end: 20000, expected: 0 },
+    { name: 'missing finish time', reported: 333, end: undefined, expected: 333 },
+    { name: 'out-of-order timestamps', reported: 0, end: 18000, expected: 0 },
+    { name: 'invalid timestamps', reported: 82, end: Number.NaN, expected: 82 },
+  ])('shows the current response elapsed time with $name', ({ reported, end, expected }) => {
+    const data = fixtureData();
+    const usage = { inputTokens: 5, outputTokens: 3, durationMs: reported };
+    data.messages[1] = {
+      ...data.messages[1],
+      metadata: { provider: 'native-cli', model: 'sample', usage },
+      lifecycle: {
+        kind: 'response',
+        orderKey: 'sequence',
+        invocationId: 'run-1',
+        targetId: 'codex',
+        inputEntryIds: [],
+        inputMessageIds: ['user-1'],
+        status: 'completed',
+        startedAt: 20000,
+        completedAt: end,
+      },
+    };
+    const reply = chatModels(data, fixtureUi()).chatStream.items[1];
+    expect(reply.usage).toContainEqual({ kind: 'duration', value: expected });
+    expect(usage.durationMs).toBe(reported);
+  });
+
   it('keeps progress markers unchanged when only a message body changes', () => {
     const data = fixtureData();
     const ui = fixtureUi();
@@ -182,6 +212,14 @@ describe('chat contract projections', () => {
     expect(composerTrigger('before #doc tail', 11)).toMatchObject({ kind: 'ctx', q: 'doc', start: 7, end: 11 });
     expect(composerTrigger('a@b', 3)).toBeNull();
     expect(composerTrigger('a#b', 3)).toBeNull();
+  });
+  it('suggests slash commands only for an unfinished leading command', () => {
+    expect(composerTrigger('/', 1)).toMatchObject({ kind: 'slash', q: '', start: 0, end: 1 });
+    expect(composerTrigger('/rec tail', 4)).toMatchObject({ kind: 'slash', q: 'rec', start: 0, end: 4 });
+    for (const text of ['/vote', '/vote status', '/help', '/unknown', 'use /rec', '/tmp/a', 'https://example.org/']) {
+      expect(composerTrigger(text, text.length)).toBeNull();
+    }
+    expect(composerTrigger('/home/project', 2)).toBeNull();
   });
   it('pairs tools only within the same execution, uses existing details and groups thinking, actual subagents and tools', () => {
     const data = fixtureData(),
@@ -431,6 +469,8 @@ describe('chat contract projections', () => {
       } as never;
     data.messages[1] = { ...data.messages[1], content: '', timestamp: Date.now(), lifecycle };
     expect(chatModels(data, fixtureUi()).chatStream.items[1]).toMatchObject({ kind: 'cat', md: '正在回复…' });
+    data.messages[1].metadata = { provider: 'native-cli', model: 'sample', usage: { durationMs: 2500 } };
+    expect(chatModels(data, fixtureUi()).chatStream.items[1].usage).toBeNull();
     data.activeRuns = [{ responseMessageId: 'reply-1', invocationId: 'inv-1' } as never];
     const pending = chatModels(data, fixtureUi()).chatStream.items[1];
     expect(pending).toMatchObject({

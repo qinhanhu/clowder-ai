@@ -45,6 +45,21 @@ function response(executions: ActiveExecutionProjection[]): ActiveExecutionListR
 describe('F295 activeExecutionStore', () => {
   beforeEach(() => useActiveExecutionStore.getState().reset());
 
+  it('keeps empty wait lists stable across idle polls for the project view', () => {
+    const store = useActiveExecutionStore.getState();
+    const poll = () =>
+      store.applySnapshot('thread-a', store.beginHydration('thread-a', null), {
+        scope: 'all',
+        executions: [],
+        waits: [],
+      });
+    poll();
+    const idle = useActiveExecutionStore.getState();
+    poll();
+    expect(useActiveExecutionStore.getState().waits).toBe(idle.waits);
+    expect(useActiveExecutionStore.getState().executionsByKey).toBe(idle.executionsByKey);
+  });
+
   it('keeps the current project as an anchor while hydrating work from all projects', () => {
     const store = useActiveExecutionStore.getState();
     const execution = { ...live('planet-inv', 100), projectPath: '/project/planet' };

@@ -390,6 +390,8 @@ export async function prepareWindowsProviderHost(
  */
 export interface WindowsProviderHostScope {
   readonly execution: CliExecutionOwnerRef;
+  /** True only for a scope that observed a supervised launch. Exit still requires close() proof. */
+  readonly hasSupervisedProcess?: boolean;
   /** A linked host to launch the next provider in: the prepared first one, then a new one each time. */
   take(): Promise<WindowsProviderHost>;
   /** Ends every host and reports whether all of their jobs are verifiably closed. */

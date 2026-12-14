@@ -6,20 +6,9 @@ import { useChatStore } from '../stores/chatStore';
 import { apiSessionIdentity } from '../utils/api-session-identity';
 import { threadArtifactsEntry } from './thread-artifacts-store';
 import { selectThreadMessagesRaw, useThreadLiveness } from './useThreadScopedSelectors';
+import { subscribeToWorksSource, type WorksSourceChange } from './works-source-invalidation';
 
-export type WorksSourceChange = { reason: 'material' | 'activity' | 'access' };
-
-/** Validate the socket-event boundary once; coordinates are optional even for explicit revocation. */
-export function worksSourceInvalidation(event: Event) {
-  const raw: unknown = (event as CustomEvent<unknown>).detail;
-  const detail = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const ownerUserId = typeof detail.ownerUserId === 'string' ? detail.ownerUserId : undefined;
-  const currentOwner = apiSessionIdentity.getSnapshot().ownerUserId;
-  if (ownerUserId && currentOwner && ownerUserId !== currentOwner) return null;
-  const reason: WorksSourceChange['reason'] =
-    detail.reason === 'access_revoked' ? 'access' : detail.reason === 'works_changed' ? 'material' : 'activity';
-  return { reason, threadId: typeof detail.threadId === 'string' ? detail.threadId : undefined };
-}
+export { type WorksSourceChange, worksSourceInvalidation } from './works-source-invalidation';
 
 /** Thread readers may revalidate on completion; global catalogues distinguish material from ordinary activity. */
 export function useWorksSourceRefresh(
@@ -27,6 +16,17 @@ export function useWorksSourceRefresh(
   enabled: boolean,
   refetch: (change: WorksSourceChange) => void,
   scopeToThread = true,
+) {
+  useWorksMessageRefresh(threadId, enabled, refetch);
+  useEffect(() => {
+    if (enabled) return subscribeToWorksSource(threadId, refetch, scopeToThread);
+  }, [enabled, threadId, refetch, scopeToThread]);
+}
+
+function useWorksMessageRefresh(
+  threadId: string | undefined,
+  enabled: boolean,
+  refetch: (change: WorksSourceChange) => void,
 ) {
   const messages = useChatStore((state) => selectThreadMessagesRaw(state, enabled ? (threadId ?? null) : null));
   const { hasActive } = useThreadLiveness(enabled ? (threadId ?? null) : null);
@@ -62,18 +62,6 @@ export function useWorksSourceRefresh(
     )
       refetch({ reason: before.materialKey !== materialKey ? 'material' : 'activity' });
   }, [enabled, materialKey, threadId, refetch, hasActive]);
-  useEffect(() => {
-    if (!enabled) return;
-    const changed = (event: Event) => {
-      const change = worksSourceInvalidation(event);
-      if (!change || (scopeToThread && threadId && change.threadId && change.threadId !== threadId)) return;
-      refetch(change);
-    };
-    window.addEventListener('cat-cafe:entrusted-work-projection-invalidated', changed);
-    return () => {
-      window.removeEventListener('cat-cafe:entrusted-work-projection-invalidated', changed);
-    };
-  }, [enabled, threadId, refetch, scopeToThread]);
 }
 
 export function useThreadArtifacts(threadId: string | undefined, view?: 'works', active: boolean | number = true) {
@@ -90,6 +78,6 @@ export function useThreadArtifacts(threadId: string | undefined, view?: 'works',
   const refetch = useCallback(() => {
     if (active) entry.refetch();
   }, [active, entry]);
-  useWorksSourceRefresh(scopeThreadId, Boolean(active) && view === 'works', refetch);
+  useWorksMessageRefresh(scopeThreadId, Boolean(active) && view === 'works', refetch);
   return { ...snapshot, loading: Boolean(active) && snapshot.loading, refetch };
 }

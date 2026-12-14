@@ -7,7 +7,7 @@ import { admitCodexNativeCapability } from '../infrastructure/codex-native-compa
 import { probeEnvironment } from '../infrastructure/codex-native-compat/probe-host.js';
 import { resolveCliCommand } from '../utils/cli-resolve.js';
 import { readCodexAccountIdentity, sameCodexIdentity } from './codex-account-identity.js';
-import { codexNativeConfigPaths } from './codex-launch-config.js';
+import { codexNativeConfigPaths, requiresOnlyCodexHooks } from './codex-launch-config.js';
 
 const run = promisify(execFile);
 const POLICY_PROBE =
@@ -16,22 +16,34 @@ const POLICY_PROBE =
 const POLICY_PROBE_TIMEOUT_MS = 10_000;
 
 export function assertNoWindowsCodexManagedPolicies(home: string): void {
+  assertPolicyFiles(home, false);
+}
+
+export function assertOrdinaryCodexPolicies(home: string): void {
+  // Ordinary App Server uses the original native policy and always enables hooks.
+  // Managed accounts and other platforms retain the stricter admission rules.
+  assertPolicyFiles(home, process.platform === 'darwin');
+}
+
+function assertPolicyFiles(home: string, supportsRequiredHooks: boolean): void {
   // Native legacy policy lives under CODEX_HOME on Windows; private homes must not bypass
   // the original home's policy. System requirements remain administrator-owned.
+  const { requirementsPath } = codexNativeConfigPaths(home);
   const policies = [
-    codexNativeConfigPaths(home).requirementsPath,
+    requirementsPath,
     ...[home, process.env.CODEX_HOME, join(homedir(), '.codex')]
       .filter((root): root is string => !!root)
       .map((root) => codexNativeConfigPaths(root).managedPath),
   ];
   const present = policies.some((path) => {
+    if (supportsRequiredHooks && path === requirementsPath) return requiresOnlyCodexHooks(path) === false;
     try {
       statSync(path);
-      return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw new Error('codex_managed_policy_unavailable');
     }
+    return true;
   });
   if (present) throw new Error('codex_managed_policy_unsupported');
 }

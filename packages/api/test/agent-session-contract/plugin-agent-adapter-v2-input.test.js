@@ -12,6 +12,49 @@ const hostSessionId = 'host-session';
 const invocationId = 'host-invocation';
 const requiredOperations = ['describe', 'detect', 'openSession', 'startTurn', 'cancel', 'release'];
 
+for (const lazy of [true, false]) {
+  test(`${lazy ? 'lazy' : 'eager'} native launch releases its startup lease on binding before output`, async (t) => {
+    const events = [];
+    const provider = createAgentAdapterSessionProvider(
+      {
+        catId: 'fixture',
+        async invoke(action, _params, _signal, host) {
+          if (action === 'describe') return { title: 'Fixture' };
+          if (action === 'openSession') return { ok: true, binding: { state: 'bound', nativeSessionId: 'native' } };
+          assert.equal(action, 'startTurn');
+          const register = () =>
+            host.onNativeBound(async (id) => {
+              await Promise.resolve();
+              events.push(`lease:${id}`);
+            });
+          if (!lazy) register();
+          return (async function* () {
+            // A lazy Worker opens the process only when iteration starts.
+            if (lazy) register();
+            yield { type: 'native_bound', nativeSessionId: 'native' };
+            yield { type: 'output', text: 'ready' };
+            yield { type: 'done', outcome: 'completed' };
+          })();
+        },
+      },
+      t.signal,
+    );
+    const opened = await provider.openSession(
+      { sessionId: hostSessionId, cwd: process.cwd(), instructions: '' },
+      t.signal,
+    );
+    assert.equal(opened.ok, true);
+    const result = await provider.startTurn(
+      hostSessionId,
+      { invocation: { invocationId }, prompt: { kind: 'frozen', text: 'fixture' } },
+      t.signal,
+    );
+    assert.equal(result.ok, true);
+    for await (const event of result.events) events.push(event.type);
+    assert.deepEqual(events, ['lease:native', 'native_bound', 'output', 'done']);
+  });
+}
+
 test('a trusted native image is published once before its completed turn', async (t) => {
   const block = { kind: 'media_gallery', v: 1, id: 'image', items: [{ url: '/uploads/fixture.png' }] };
   const provider = createAgentAdapterSessionProvider(

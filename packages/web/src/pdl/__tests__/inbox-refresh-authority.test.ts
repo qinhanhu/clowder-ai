@@ -71,6 +71,7 @@ function inbox() {
     api: { get, post, on: (name: string, fn: (detail?: unknown) => unknown) => events.set(name, fn), now: () => 1 },
     BADGES: {},
     ENT: {},
+    NAV_RESET: [],
     SET_AFTER: {},
     CHANGES: { cafeSel: vi.fn() },
     __heldNeeded: heldNeeded,
@@ -136,6 +137,69 @@ it.each([
   app.sidebar('loading');
   await app.events.get('cat-cafe:user-mention-updated')!();
   expect(app.get).toHaveBeenCalledTimes(10);
+});
+
+it('withdraws stale inbox actions immediately and batches a parallel activity burst into one read', async () => {
+  vi.useFakeTimers();
+  try {
+    const app = inbox();
+    await app.demand('inbox');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.vm().displayOnly).toBe(false);
+    app.get.mockClear();
+    const changed = app.events.get('cat-cafe:entrusted-work-projection-invalidated')!;
+    for (let i = 0; i < 12; i++) changed({ ownerUserId: 'owner' });
+    expect(app.vm().displayOnly).toBe(true);
+    await expect(app.read("A.cafeIbDone({id:'proposal-mid',res:'accept'})")).rejects.toThrow('inboxRefresh.retained');
+    expect(app.post).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(110);
+    app.set({ revision: 3 });
+    changed({ ownerUserId: 'owner' });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(app.get).toHaveBeenCalledTimes(5);
+    expect(app.vm().main.at[0].ctx).toMatchObject({ canWrite: true, expectedRevision: 3 });
+    changed({});
+    await app.demand('sidebar');
+    await vi.advanceTimersByTimeAsync(220);
+    expect(app.get).toHaveBeenCalledTimes(5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('invalidates in-flight work before the timer and never delays revocation or repeats an explicit read', async () => {
+  vi.useFakeTimers();
+  try {
+    const app = inbox();
+    await app.demand('inbox');
+    await vi.advanceTimersByTimeAsync(0);
+    app.set({ defer: true });
+    const old = app.load();
+    const stale = app.page();
+    app.set({ defer: false, revision: 4 });
+    app.get.mockClear();
+    const changed = app.events.get('cat-cafe:entrusted-work-projection-invalidated')!;
+    changed({});
+    app.finish(stale);
+    await old;
+    expect(app.vm().displayOnly).toBe(true);
+    expect(app.get).not.toHaveBeenCalled();
+    await changed({ reason: 'access_revoked' });
+    expect(app.get).toHaveBeenCalledTimes(5);
+    changed({});
+    await app.load();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(app.get).toHaveBeenCalledTimes(10);
+    expect(app.vm().main.at[0].ctx.expectedRevision).toBe(4);
+    changed({});
+    app.set({ owner: 'new', revision: 5 });
+    await app.events.get('session:changed')!({ ownerUserId: 'new' });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(app.get).toHaveBeenCalledTimes(15);
+    expect(app.vm().main.at[0].ctx.expectedRevision).toBe(5);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('loads the inbox when manually opened while the first directory is still pending', async () => {
@@ -235,6 +299,56 @@ it('withdraws identity authority immediately and rejects an older in-flight read
   app.finish(stale);
   await old;
   expect(app.vm().main.at[0].ctx).toMatchObject({ canWrite: true, expectedRevision: 4 });
+});
+
+it.each([
+  'next-owner',
+  null,
+])('drops pending rows and selections when the session changes to %s', async (ownerUserId) => {
+  const app = inbox();
+  await app.load();
+  app.read("CS.ib.open='mention';CS.ib.apPick={'proposal-mid':true}");
+  expect(app.read("inboxPendingCount('source')")).toBe(1);
+  app.set({ defer: true });
+  const pending = app.load();
+  const stale = app.page();
+  await app.events.get('session:changed')!({ ownerUserId });
+  app.finish(stale);
+  await pending;
+  expect(app.read("inboxPendingCount('source')")).toBe(0);
+  expect(app.read("VM.inboxPendingRows('source')")).toBeUndefined();
+  expect(app.read('BADGES.inbox()')).toBe('');
+  expect(app.read('CS.ib.apPick')).toEqual({});
+  expect(app.read('CS.ib.open')).toBeNull();
+  expect(app.vm()).toMatchObject({ displayOnly: true, main: { at: [], decide: [] }, undoReceipt: null });
+  app.set({ defer: false });
+  await app.load();
+  expect(app.vm().main.at).toEqual([]);
+  expect(app.read("inboxPendingCount('source')")).toBe(0);
+  if (ownerUserId) {
+    app.set({ owner: ownerUserId, revision: 9 });
+    await app.load();
+    expect(app.vm().main.at[0].ctx).toMatchObject({ canWrite: true, expectedRevision: 9 });
+    expect(app.read("inboxPendingCount('source')")).toBe(1);
+  }
+});
+
+it('leaves a newly selected batch untouched when a previous owner finishes late', async () => {
+  const app = inbox();
+  await app.load();
+  app.read("CS.ib.apPick={'proposal-mid':true}");
+  const done = Promise.withResolvers<boolean>();
+  app.action.mockImplementationOnce(() => done.promise);
+  const pending = app.read("A.cafeIbBatch({res:'accept'})");
+  expect(app.action).toHaveBeenCalledTimes(1);
+  await app.events.get('session:changed')!({ ownerUserId: 'new' });
+  app.set({ owner: 'new', revision: 2 });
+  await app.load();
+  app.read("CS.ib.apPick={'proposal-mid':true}");
+  done.resolve(true);
+  await pending;
+  expect(app.read('CS.ib.apPick')).toEqual({ 'proposal-mid': true });
+  expect(app.action).toHaveBeenCalledTimes(1);
 });
 
 it('does not grant write authority to a read from the previous session owner', async () => {

@@ -17,11 +17,15 @@ const scrollEnd = source.indexOf('/* 跳到某条消息', scrollStart);
 assert.ok(scrollStart >= 0 && scrollEnd > scrollStart);
 const productionJump = source.slice(scrollStart, scrollEnd) + source.slice(start, end);
 
-test('an in-flight history page keeps an unopened message jump pending', async () => {
-  const browser = await chromium.launch({
+function launchBrowser() {
+  return chromium.launch({
     headless: true,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   });
+}
+
+test('an in-flight history page keeps an unopened message jump pending', async () => {
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
     await page.setContent('<div id="stream" style="height:100px;overflow:auto"><div data-stream></div></div>');
@@ -54,7 +58,7 @@ test('an in-flight history page keeps an unopened message jump pending', async (
 });
 
 test('the latest message jump wins, including an immediately completed destination', async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchBrowser();
   try {
     for (const target of ['msg-50', 'msg-80']) {
       const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
@@ -99,7 +103,7 @@ test('the latest message jump wins, including an immediately completed destinati
 });
 
 test('a newer scroll owner cancels both scrolling and pending history jumps', async (t) => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchBrowser();
   try {
     for (const scenario of ['scroll-latest', 'load-message', 'load-latest', 'load-empty', 'load-sync']) {
       await t.test(scenario, async () => {
@@ -190,7 +194,7 @@ test('a newer scroll owner cancels both scrolling and pending history jumps', as
 });
 
 test('native user scrolling owns the viewport throughout history loading and smooth arrival', async (t) => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchBrowser();
   try {
     for (const mode of [
       'wheel-load',
@@ -325,7 +329,7 @@ test('native user scrolling owns the viewport throughout history loading and smo
 });
 
 test('a far message arrival survives the stream growing immediately after the first scroll', async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
     await page.setContent(

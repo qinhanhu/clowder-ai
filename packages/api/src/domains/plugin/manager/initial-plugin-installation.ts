@@ -1,10 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+import { PluginManifestContractError } from '../external-runtime/types.js';
 import { PLUGIN_HOST_ENTRIES } from '../host-inventory/plugin-host-layout.js';
 import type { PluginInventoryStore } from '../host-inventory/ports.js';
 import type { PluginInventorySnapshot, PluginPackageRecord } from '../host-inventory/types.js';
 import type { OfficialPluginCatalogEntry } from '../official-catalog.js';
+import { OfficialPluginInstallError } from '../official-package-errors.js';
 import type { OfficialPluginPackageInstaller } from '../official-package-installer.js';
 import type { DormantPluginRuntimeComposition, PluginManagerRuntimeComposition } from '../runtime-composition.js';
 import { saveInitialPluginJournal } from './initial-plugin-journal.js';
@@ -56,6 +58,7 @@ export interface InitialPluginSelection {
 export type InitialPluginFailure =
   | 'catalog-unavailable'
   | 'release-unavailable'
+  | 'incompatible-manifest'
   | 'install-failed'
   | 'activation-failed';
 
@@ -301,6 +304,15 @@ async function prepareInstance(
   }
   await saveJournal(options.statePath, journal);
 }
+
+export function isIncompatiblePluginManifest(error: unknown): boolean {
+  return (
+    error instanceof OfficialPluginInstallError &&
+    error.code === 'INVALID_PACKAGE_ARCHIVE' &&
+    error.cause instanceof PluginManifestContractError
+  );
+}
+
 async function installPending(options: InitialPluginInstallationOptions, plan: InitialPluginPlan): Promise<boolean> {
   const { journal, catalogSnapshot, records } = plan;
   const pending = records.filter((p) => !p.done && !p.prepared);
@@ -316,7 +328,10 @@ async function installPending(options: InitialPluginInstallationOptions, plan: I
       } catch (error) {
         if (options.signal?.aborted) return;
         hadFailure = true;
-        options.progress?.failed(p.pluginId, 'install-failed');
+        options.progress?.failed(
+          p.pluginId,
+          isIncompatiblePluginManifest(error) ? 'incompatible-manifest' : 'install-failed',
+        );
         options.onFailure(p.pluginId, error);
       }
     },

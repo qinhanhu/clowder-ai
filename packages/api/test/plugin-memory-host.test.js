@@ -5,6 +5,7 @@ import Fastify from 'fastify';
 import { MessageStore } from '../dist/domains/cats/services/stores/ports/MessageStore.js';
 import { ThreadStore } from '../dist/domains/cats/services/stores/ports/ThreadStore.js';
 import { currentPluginCallContext, withPluginCallContext } from '../dist/domains/plugin/carrier/plugin-call-context.js';
+import { withScheduledAction } from '../dist/domains/plugin/carrier/plugin-schedule-context.js';
 import {
   MEMORY_HOST_REQUIRED_OPERATIONS,
   MemoryPluginHost,
@@ -58,6 +59,48 @@ test('a role-bearing evidence database can only activate a compatible Matter wri
   await provider.admit(admission, roleAware);
   provider.markReady(pluginInstanceId);
   assert.equal(provider.isReady(), true);
+});
+
+test('only the active catalog Memory thread-index occurrence can request its stored read window', async () => {
+  const provider = new MemoryPluginHost();
+  const packageDigest = 'fixture-digest';
+  const record = { ...admission.packageRecord, packageDigest };
+  const descriptor = supportedDescriptor();
+  const actions = {
+    exposes: async () => true,
+    attempt: async () => ({
+      status: 'returned',
+      value: { ...descriptor, operations: [...new Set([...descriptor.operations, 'index.project.documents'])] },
+    }),
+  };
+  await assert.rejects(
+    provider.admit({ ...admission, packageRecord: { ...record, provenance: { kind: 'git' } } }, actions),
+    /verified official package/,
+  );
+  await provider.admit({ ...admission, packageRecord: record }, actions);
+  const controller = new AbortController();
+  const job = {
+    pluginInstanceId,
+    method: 'threadIndex.refreshPending',
+    contributionId: 'thread-index',
+    occurrenceId: 'fixture',
+    timeZone: 'UTC',
+    signal: controller.signal,
+  };
+  const read = (digest = packageDigest) => provider.scheduledIndexReadSignal(pluginInstanceId, digest);
+  await withScheduledAction(job, async () => assert.equal(read(), undefined));
+  provider.markReady(pluginInstanceId);
+  assert.equal(read(), undefined);
+  for (const other of [{ pluginInstanceId: 'foreign' }, { method: 'other' }, { contributionId: 'other' }]) {
+    await withScheduledAction({ ...job, ...other }, async () => assert.equal(read(), undefined));
+  }
+  await withScheduledAction(job, async () => {
+    assert.equal(read(), controller.signal);
+    assert.equal(read('different-digest'), undefined);
+    assert.equal(currentPluginCallContext(pluginInstanceId), undefined);
+    provider.deactivate(pluginInstanceId);
+    assert.equal(read(), undefined);
+  });
 });
 
 test('stop aborts admitted Memory calls and waits for the writer to settle', async () => {

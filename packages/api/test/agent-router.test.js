@@ -417,6 +417,51 @@ after(() => {
 });
 
 describe('AgentRouter', () => {
+  test('a queued turn waits for its selected runtime to resume before pinning the service', async () => {
+    const { AgentRouter } = await import('../dist/domains/cats/services/agents/routing/AgentRouter.js');
+    const events = [];
+    const resumed = Promise.withResolvers();
+    const service = createMockAgentService('codex');
+    const options = await migrateRouterOpts({
+      claudeService: createMockAgentService('opus'),
+      codexService: {
+        ...service,
+        forInvocation() {
+          events.push('pin');
+          return service;
+        },
+      },
+      geminiService: createMockAgentService('gemini'),
+      registry: createMockRegistry(),
+      messageStore: createMockMessageStore(),
+      threadStore: createMockThreadStore(),
+    });
+    const controller = new AbortController();
+    options.waitForMemberRecovery = (targets, signal) => {
+      assert.deepEqual(targets, ['codex']);
+      assert.equal(signal, controller.signal);
+      events.push('waiting');
+      return resumed.promise;
+    };
+    const router = new AgentRouter(options);
+    const pending = Array.fromAsync(
+      router.routeExecution(
+        'owner',
+        '@codex ready',
+        'startup',
+        'message',
+        ['codex'],
+        { intent: 'execute', promptTags: [] },
+        { signal: controller.signal, ownerAuthProvenance: 'strict' },
+      ),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, ['waiting']);
+    resumed.resolve();
+    await pending;
+    assert.deepEqual(events, ['waiting', 'pin']);
+  });
+
   for (const mode of ['serial', 'parallel'])
     test(`${mode} refreshes a stale service source before retrying admission`, async () => {
       const { AgentRouter } = await import('../dist/domains/cats/services/agents/routing/AgentRouter.js');

@@ -106,6 +106,7 @@ import {
   withoutPluginCallContext,
   withPluginCallContext,
 } from '../../carrier/plugin-call-context.js';
+import { currentScheduledAction } from '../../carrier/plugin-schedule-context.js';
 import type { PluginRuntimeAdmission } from '../../carrier/runtime-carrier.js';
 import type { DeclaredActionSurface } from '../../declared/declared-cloud-conversation-hosts.js';
 import { ExternalPluginRuntimeError } from '../../external-runtime/types.js';
@@ -467,6 +468,19 @@ export class MemoryPluginHost {
 
   hasProjectIndexWriter() {
     return this.#binding?.ready === true && this.#binding.projectIndex;
+  }
+
+  scheduledIndexReadSignal(instanceId: string, digest: string): AbortSignal | undefined {
+    const binding = this.#binding;
+    if (
+      !binding?.ready ||
+      !binding.projectIndex ||
+      binding.identity.pluginInstanceId !== instanceId ||
+      binding.identity.packageDigest !== digest
+    )
+      return undefined;
+    const job = currentScheduledAction(instanceId, 'threadIndex.refreshPending');
+    return job?.contributionId === 'thread-index' ? job.signal : undefined;
   }
 
   canMaintainVectors() {

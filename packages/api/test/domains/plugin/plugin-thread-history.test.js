@@ -601,6 +601,28 @@ test('thread list persisted context requires a strict current owner and never ex
   await assert.rejects(read(owner), /activation revoked/);
 });
 
+test('a scheduled stored read stays owner-only and cannot supersede or outlive its grant', async () => {
+  const f = fixture();
+  const pluginInstanceId = 'stored-scheduled-fixture';
+  const controller = new AbortController();
+  let signal = controller.signal;
+  const host = createPluginThreadHost({ ...f.adapter, pluginInstanceId, scheduledStoredRead: () => signal });
+  f.append(f.owned.id, 100, 'Owner entry');
+  const list = () => host.list({ includeStoredContext: true, threadIds: [f.owned.id] });
+  const read = (id) => host.readMessages(id, { limit: 10, includeStoredContent: true });
+  assert.ok((await list())[0].storedContext);
+  assert.equal((await read(f.owned.id))[0].storedContent.timestamp, 100);
+  await assert.rejects(read(f.foreign.id), /exact owner thread/);
+  await withPluginCallContext(pluginInstanceId, { userId: foreignUserId, catId: 'user' }, async () => {
+    await assert.rejects(list(), /current owner request/);
+  });
+  controller.abort(new Error('index cancelled'));
+  await assert.rejects(list(), /index cancelled/);
+  await assert.rejects(read(f.owned.id), /index cancelled/);
+  signal = undefined;
+  await assert.rejects(list(), /current owner request/);
+});
+
 test('bulk persisted message fields stay on the exact current owner thread', async () => {
   const f = fixture();
   const pluginInstanceId = 'stored-message-fixture';
