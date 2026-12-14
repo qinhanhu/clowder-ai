@@ -328,11 +328,15 @@ export function readCodexLaunchProjection(
         'tool_timeout_sec',
         'enabled',
       ]);
-      const verifiedDesktopNodeRepl =
-        name === 'node_repl' &&
+      const isVerifiedWindowsDesktopNodeRepl =
         /^[A-Z]:\\Program Files\\WindowsApps\\OpenAI\.Codex_[A-Za-z0-9._-]+\\app\\resources\\cua_node\\bin\\node_repl\.exe$/i.test(
           command,
-        ) &&
+        );
+      const isVerifiedMacDesktopNodeRepl =
+        /^\/Applications\/(?:ChatGPT|Codex)\.app\/Contents\/Resources\/cua_node\/bin\/node_repl$/.test(command);
+      const verifiedDesktopNodeRepl =
+        name === 'node_repl' &&
+        (isVerifiedWindowsDesktopNodeRepl || isVerifiedMacDesktopNodeRepl) &&
         Boolean(argsList && argsList.length === 0) &&
         Object.keys(server).every((key) => allowedNodeReplKeys.has(key)) &&
         (server.env === undefined ||

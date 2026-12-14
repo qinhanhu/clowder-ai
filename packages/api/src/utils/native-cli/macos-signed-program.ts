@@ -1,0 +1,172 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { lstat, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
+import { pathsEqual } from '../project-path.js';
+
+const CODESIGN_PATH = '/usr/bin/codesign';
+const DEFAULT_ALLOWED_ROOTS = ['/Applications'] as const;
+
+export type MacSignedAppProgram = {
+  readonly appNames: readonly string[];
+  readonly bundleIds: readonly string[];
+  readonly teamId: string;
+  readonly helperIdentifier: string;
+  readonly entry: string;
+  readonly allowedRoots?: readonly string[];
+};
+
+type CodesignInfo = {
+  readonly executable?: string;
+  readonly identifier?: string;
+  readonly format?: string;
+  readonly teamId?: string;
+  readonly signature?: string;
+  readonly authorities: readonly string[];
+};
+
+async function physicalMacAppProgram(command: string, program: MacSignedAppProgram) {
+  if (process.platform !== 'darwin' || !isAbsolute(command) || command.includes('\0') || command.includes('\\')) return;
+  const suffix = '/' + program.entry.replace(/^\/+/, '');
+  if (!command.endsWith(suffix) || command.length <= suffix.length) return;
+  const appRoot = command.slice(0, -suffix.length);
+  if (!program.appNames.includes(basename(appRoot))) return;
+  const allowedRoots = program.allowedRoots ?? DEFAULT_ALLOWED_ROOTS;
+  const parentDir = dirname(appRoot);
+  if (!allowedRoots.some((root) => pathsEqual(parentDir, root))) return;
+
+  const resolvedApp = await realpath(appRoot).catch(() => undefined);
+  if (!resolvedApp || !pathsEqual(resolvedApp, appRoot)) return;
+  const appStat = await lstat(resolvedApp, { bigint: true }).catch(() => undefined);
+  if (!appStat?.isDirectory()) return;
+
+  const resolvedExec = await realpath(command).catch(() => undefined);
+  if (!resolvedExec || !pathsEqual(resolvedExec, command)) return;
+  const execStat = await lstat(resolvedExec, { bigint: true }).catch(() => undefined);
+  if (!execStat?.isFile()) return;
+  if (!pathsEqual(join(resolvedApp, program.entry), resolvedExec)) return;
+
+  return { appRoot: resolvedApp, executable: resolvedExec, appStat, execStat };
+}
+
+function parseCodesignInfo(output: string): CodesignInfo {
+  let executable: string | undefined;
+  let identifier: string | undefined;
+  let format: string | undefined;
+  let teamId: string | undefined;
+  let signature: string | undefined;
+  const authorities: string[] = [];
+
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq);
+    const value = line.slice(eq + 1);
+    if (key === 'Executable') executable = value;
+    else if (key === 'Identifier') identifier = value;
+    else if (key === 'Format') format = value;
+    else if (key === 'TeamIdentifier') teamId = value;
+    else if (key === 'Signature') signature = value;
+    else if (key === 'Authority') authorities.push(value);
+  }
+
+  return { executable, identifier, format, teamId, signature, authorities };
+}
+
+function hasTrustedAuthority(info: CodesignInfo, teamId: string): boolean {
+  if (info.signature?.toLowerCase() === 'adhoc') return false;
+  if (info.authorities.length < 2) return false;
+  if (info.authorities.some((authority) => !authority || authority === '(unavailable)')) return false;
+  const leaf = info.authorities[0] ?? '';
+  const root = info.authorities[info.authorities.length - 1] ?? '';
+  const validLeaf =
+    (leaf.startsWith('Developer ID Application:') && leaf.endsWith(`(${teamId})`)) ||
+    leaf === 'Apple Mac OS Application Signing';
+  return validLeaf && root === 'Apple Root CA';
+}
+
+async function runCodesign(args: readonly string[], timeoutMs: number): Promise<string | undefined> {
+  const result = await promisify(execFile)(CODESIGN_PATH, [...args], {
+    encoding: 'utf8',
+    timeout: timeoutMs,
+  }).catch(() => undefined);
+  if (!result) return undefined;
+  return `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+}
+
+export async function verifyMacSignedAppProgram(command: string, program: MacSignedAppProgram) {
+  if (
+    !/^[A-Z0-9]{10}$/.test(program.teamId) ||
+    !program.helperIdentifier ||
+    program.appNames.length === 0 ||
+    program.bundleIds.length === 0
+  )
+    return;
+
+  const physical = await physicalMacAppProgram(command, program);
+  if (!physical) return;
+
+  const appVerify = await runCodesign(['--verify', '--strict', physical.appRoot], 10_000);
+  if (appVerify === undefined) return;
+  const helperVerify = await runCodesign(['--verify', '--strict', physical.executable], 10_000);
+  if (helperVerify === undefined) return;
+
+  const appDetailsRaw = await runCodesign(['-dv', '--verbose=4', physical.appRoot], 5_000);
+  if (appDetailsRaw === undefined) return;
+  const appInfo = parseCodesignInfo(appDetailsRaw);
+  if (
+    appInfo.teamId !== program.teamId ||
+    !appInfo.identifier ||
+    !program.bundleIds.includes(appInfo.identifier) ||
+    !appInfo.format?.startsWith('app bundle') ||
+    !hasTrustedAuthority(appInfo, program.teamId)
+  )
+    return;
+
+  const helperDetailsRaw = await runCodesign(['-dv', '--verbose=4', physical.executable], 5_000);
+  if (helperDetailsRaw === undefined) return;
+  const helperInfo = parseCodesignInfo(helperDetailsRaw);
+  if (
+    helperInfo.teamId !== program.teamId ||
+    helperInfo.identifier !== program.helperIdentifier ||
+    !helperInfo.executable ||
+    !pathsEqual(helperInfo.executable, physical.executable) ||
+    !hasTrustedAuthority(helperInfo, program.teamId)
+  )
+    return;
+
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(physical.executable)) hash.update(chunk);
+  const stamp = await lstat(physical.executable, { bigint: true });
+  const appStamp = await lstat(physical.appRoot, { bigint: true });
+  if (
+    stamp.ino !== physical.execStat.ino ||
+    stamp.dev !== physical.execStat.dev ||
+    stamp.size !== physical.execStat.size ||
+    stamp.mtimeNs !== physical.execStat.mtimeNs ||
+    appStamp.ino !== physical.appStat.ino ||
+    appStamp.dev !== physical.appStat.dev
+  )
+    return;
+
+  return {
+    command: physical.executable,
+    binaryDigest: hash.digest('hex'),
+    async isCurrent() {
+      const current = await physicalMacAppProgram(physical.executable, program);
+      if (!current) return false;
+      return (
+        stamp.ino === current.execStat.ino &&
+        stamp.dev === current.execStat.dev &&
+        stamp.size === current.execStat.size &&
+        stamp.mtimeNs === current.execStat.mtimeNs &&
+        appStamp.ino === current.appStat.ino &&
+        appStamp.dev === current.appStat.dev
+      );
+    },
+  };
+}

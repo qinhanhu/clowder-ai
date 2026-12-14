@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { McpServerDescriptor } from '@cat-cafe/shared';
+import { verifyMacSignedAppProgram } from '../utils/native-cli/macos-signed-program.js';
 import { verifyWindowsStoreProgram } from '../utils/native-cli/windows-store-program.js';
 
 const desktopProgram = {
@@ -7,6 +8,15 @@ const desktopProgram = {
   familyName: 'OpenAI.Codex_2p2nqsd0c76g0',
   entry: 'app/resources/cua_node/bin/node_repl.exe',
 };
+
+const macDesktopProgram = {
+  appNames: ['ChatGPT.app', 'Codex.app'],
+  bundleIds: ['com.openai.codex', 'com.openai.chat'],
+  teamId: '2DC432GLL2',
+  helperIdentifier: 'node_repl',
+  entry: 'Contents/Resources/cua_node/bin/node_repl',
+  allowedRoots: ['/Applications'],
+} as const;
 
 export async function admitCodexNativeRepl(
   server: McpServerDescriptor & { readonly legacyCodexDiscovery?: true },
@@ -27,7 +37,10 @@ export async function admitCodexNativeRepl(
     server.workingDir !== undefined
   )
     throw new Error('Codex V2: frozen legacy Node REPL launch is outside its exact grant');
-  const program = await verifyWindowsStoreProgram(server.command, desktopProgram);
+  const program =
+    process.platform === 'darwin'
+      ? await verifyMacSignedAppProgram(server.command, macDesktopProgram)
+      : await verifyWindowsStoreProgram(server.command, desktopProgram);
   if (!program)
     throw new Error(
       'Codex V2: legacy Node REPL executable is outside its approved source. Use the registered Codex Desktop installation.',

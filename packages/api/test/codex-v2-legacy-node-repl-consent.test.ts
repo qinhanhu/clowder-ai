@@ -105,6 +105,146 @@ test(
   },
 );
 
+test(
+  'the macOS signed app verification checks bundle and helper signatures once and fences tampering',
+  {
+    skip: process.platform !== 'darwin',
+  },
+  async (t) => {
+    const root = await realpath(makePrivateAgentTestDirectory('codex-mac-repl-'));
+    const appsDir = join(root, 'Applications');
+    const appRoot = join(appsDir, 'ChatGPT.app');
+    const program = join(appRoot, 'Contents', 'Resources', 'cua_node', 'bin', 'node_repl');
+    await mkdir(dirname(program), { recursive: true });
+    await writeFile(program, 'synthetic macos node_repl bytes');
+
+    let codesignCalls = 0;
+    let mode:
+      | 'valid'
+      | 'app-verify-fail'
+      | 'helper-verify-fail'
+      | 'wrong-team'
+      | 'wrong-bundle-id'
+      | 'wrong-helper-id'
+      | 'adhoc'
+      | 'unavailable-authority' = 'valid';
+
+    const childProcess = createRequire(import.meta.url)('node:child_process') as typeof import('node:child_process');
+    const { execFile } = childProcess;
+    childProcess.execFile = Object.assign(
+      () => {
+        throw new Error('Unexpected direct codesign call');
+      },
+      {
+        [promisify.custom]: async (file: string, args: readonly string[]) => {
+          assert.equal(file, '/usr/bin/codesign');
+          codesignCalls++;
+          const target = args[args.length - 1];
+          if (args[0] === '--verify') {
+            if (target === appRoot && mode === 'app-verify-fail') throw new Error('invalid app signature');
+            if (target === program && mode === 'helper-verify-fail') throw new Error('invalid helper signature');
+            return { stdout: '', stderr: '' };
+          }
+          const isApp = target === appRoot;
+          const teamId = mode === 'wrong-team' && !isApp ? 'BADTEAM999' : '2DC432GLL2';
+          const identifier = isApp
+            ? mode === 'wrong-bundle-id'
+              ? 'com.evil.spoof'
+              : 'com.openai.codex'
+            : mode === 'wrong-helper-id'
+              ? 'evil_helper'
+              : 'node_repl';
+          const authorityLines =
+            mode === 'adhoc'
+              ? ['Signature=adhoc']
+              : mode === 'unavailable-authority'
+                ? ['Authority=(unavailable)']
+                : [
+                    `Authority=Developer ID Application: OpenAI, L.L.C. (${teamId})`,
+                    'Authority=Developer ID Certification Authority',
+                    'Authority=Apple Root CA',
+                  ];
+          const stderr = [
+            `Executable=${isApp ? join(appRoot, 'Contents', 'MacOS', 'ChatGPT') : program}`,
+            `Identifier=${identifier}`,
+            `Format=${isApp ? 'app bundle with Mach-O thin (arm64)' : 'Mach-O thin (arm64)'}`,
+            ...authorityLines,
+            `TeamIdentifier=${teamId}`,
+          ].join('\n');
+          return { stdout: '', stderr };
+        },
+      },
+    ) as typeof childProcess.execFile;
+    syncBuiltinESMExports();
+    t.after(async () => {
+      childProcess.execFile = execFile;
+      syncBuiltinESMExports();
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    });
+
+    const moduleUrl = new URL('../src/utils/native-cli/macos-signed-program.ts', import.meta.url);
+    const { verifyMacSignedAppProgram } = await import(moduleUrl.href);
+    const descriptor = {
+      appNames: ['ChatGPT.app', 'Codex.app'],
+      bundleIds: ['com.openai.codex', 'com.openai.chat'],
+      teamId: '2DC432GLL2',
+      helperIdentifier: 'node_repl',
+      entry: 'Contents/Resources/cua_node/bin/node_repl',
+      allowedRoots: [appsDir],
+    } as const;
+
+    const verified = await verifyMacSignedAppProgram(program, descriptor);
+    assert.ok(verified);
+    assert.equal(codesignCalls, 4);
+    assert.equal(verified.command, program);
+    assert.equal(verified.binaryDigest, sha('synthetic macos node_repl bytes'));
+    assert.equal(await verified.isCurrent(), true);
+    assert.equal(codesignCalls, 4);
+
+    // Tampered binary or symlink swap invalidates isCurrent without re-running codesign.
+    await writeFile(program, 'tampered bytes');
+    assert.equal(await verified.isCurrent(), false);
+    await writeFile(program, 'synthetic macos node_repl bytes');
+
+    const movedBin = join(root, 'moved-bin');
+    await rename(dirname(program), movedBin);
+    await symlink(movedBin, dirname(program));
+    assert.equal(await verified.isCurrent(), false);
+    assert.equal(await verifyMacSignedAppProgram(program, descriptor), undefined);
+    await rm(dirname(program));
+    await rename(movedBin, dirname(program));
+
+    // Rejects every signature/identity failure mode.
+    for (const badMode of [
+      'app-verify-fail',
+      'helper-verify-fail',
+      'wrong-team',
+      'wrong-bundle-id',
+      'wrong-helper-id',
+      'adhoc',
+      'unavailable-authority',
+    ] as const) {
+      mode = badMode;
+      assert.equal(
+        await verifyMacSignedAppProgram(program, descriptor),
+        undefined,
+        `expected rejection for ${badMode}`,
+      );
+    }
+
+    // Production default allowedRoots (/Applications) rejects paths outside /Applications.
+    mode = 'valid';
+    const prodDescriptor = {
+      appNames: ['ChatGPT.app', 'Codex.app'],
+      bundleIds: ['com.openai.codex', 'com.openai.chat'],
+      teamId: '2DC432GLL2',
+      helperIdentifier: 'node_repl',
+      entry: 'Contents/Resources/cua_node/bin/node_repl',
+    } as const;
+    assert.equal(await verifyMacSignedAppProgram(program, prodDescriptor), undefined);
+  },
+);
+
 test('the exact owner card gates legacy Node REPL and rejects a changed frozen value', async (t) => {
   const root = makePrivateAgentTestDirectory('codex-repl-consent-');
   const originalData = process.env.CAT_CAFE_DATA_DIR;

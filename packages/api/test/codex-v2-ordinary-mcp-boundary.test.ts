@@ -47,6 +47,45 @@ test('allows official WindowsApps Codex Desktop node_repl across rotated pipe GU
       spoofed.nativeMcpDefinitions.find((item) => item.name === 'node_repl')?.verifiedDesktopNodeRepl,
       true,
     );
+
+    for (const macApp of ['ChatGPT.app', 'Codex.app']) {
+      writeFileSync(
+        join(codexDir, 'config.toml'),
+        [
+          '[mcp_servers.node_repl]',
+          'args = []',
+          `command = '/Applications/${macApp}/Contents/Resources/cua_node/bin/node_repl'`,
+          'startup_timeout_sec = 120',
+          '[mcp_servers.node_repl.env]',
+          "CODEX_HOME = '/Users/example/.codex'",
+        ].join('\n'),
+        'utf8',
+      );
+      const macProjection = readCodexLaunchProjection(codexDir, root, [], { nativeHome: home });
+      assert.equal(
+        macProjection.nativeMcpDefinitions.find((item) => item.name === 'node_repl')?.verifiedDesktopNodeRepl,
+        true,
+        `expected verifiedDesktopNodeRepl for ${macApp}`,
+      );
+    }
+
+    for (const badMacCommand of [
+      '/tmp/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl',
+      '/Applications/Evil.app/Contents/Resources/cua_node/bin/node_repl',
+      '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl_spoof',
+    ]) {
+      writeFileSync(
+        join(codexDir, 'config.toml'),
+        ['[mcp_servers.node_repl]', 'args = []', `command = '${badMacCommand}'`].join('\n'),
+        'utf8',
+      );
+      const badMac = readCodexLaunchProjection(codexDir, root, [], { nativeHome: home });
+      assert.notEqual(
+        badMac.nativeMcpDefinitions.find((item) => item.name === 'node_repl')?.verifiedDesktopNodeRepl,
+        true,
+        `expected rejection for ${badMacCommand}`,
+      );
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -54,11 +93,11 @@ test('allows official WindowsApps Codex Desktop node_repl across rotated pipe GU
 
 test(
   'an ordinary Node REPL needs a verified executable source even with the exact legacy environment names',
-  { skip: process.platform !== 'win32' },
+  { skip: process.platform !== 'win32' && process.platform !== 'darwin' },
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'node-repl-source-'));
     t.after(() => rm(root, { recursive: true, force: true }));
-    const command = join(root, 'node_repl.exe');
+    const command = join(root, process.platform === 'win32' ? 'node_repl.exe' : 'node_repl');
     await writeFile(command, 'synthetic binary identity');
     const env = Object.fromEntries(
       [
