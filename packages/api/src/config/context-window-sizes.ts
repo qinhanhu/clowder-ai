@@ -14,16 +14,7 @@
 // Re-export catalog lookup so existing API consumers keep their import path.
 export { CONTEXT_WINDOW_SIZES, getContextWindowFallback } from '@cat-cafe/shared';
 
-import { getContextWindowFallback, stripProviderPrefix } from '@cat-cafe/shared';
-
-/** Local prefix-match helper for the small runtime-only floor table. */
-function lookupWithPrefixMatch(table: Record<string, number>, bare: string): number | undefined {
-  if (table[bare] != null) return table[bare];
-  for (const [key, value] of Object.entries(table)) {
-    if (bare.startsWith(key)) return value;
-  }
-  return undefined;
-}
+import { getContextWindowFallback, lookupModelWindow, stripProviderPrefix } from '@cat-cafe/shared';
 
 /**
  * Known-minimum context windows — authoritative floors used to correct
@@ -55,7 +46,7 @@ const KNOWN_MIN_CONTEXT_WINDOWS: Record<string, number> = {
 export function getKnownMinContextWindow(model: string): number | undefined {
   const bare = stripProviderPrefix(model);
   if (bare.endsWith('[1m]')) return 1_000_000;
-  return lookupWithPrefixMatch(KNOWN_MIN_CONTEXT_WINDOWS, bare);
+  return lookupModelWindow(KNOWN_MIN_CONTEXT_WINDOWS, bare);
 }
 
 /**

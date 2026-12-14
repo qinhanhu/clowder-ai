@@ -41,7 +41,17 @@ export const CONTEXT_WINDOW_SIZES: Readonly<Record<string, number>> = {
   'gemini-2.5-pro': 1_000_000,
   'gemini-2.5-flash': 1_000_000,
   'gemini-3-pro': 1_000_000,
+  'gemini-3-flash': 1_000_000,
+  'gemini-3.1-pro': 1_000_000,
   'gemini-3.1-pro-preview': 1_000_000,
+  'gemini-3.5-flash': 1_000_000,
+  'gemini-3.6-flash': 1_000_000,
+  'gemini-3.7-flash': 1_000_000,
+  'gemini-3.8-flash': 1_000_000,
+  'gemini-4-neon': 1_000_000,
+  'gemini-4-argon': 1_000_000,
+  'gemini-4-carbon': 1_000_000,
+  'gemini-4-hydrogen': 1_000_000,
 };
 
 /**
@@ -62,11 +72,39 @@ export function stripProviderPrefix(model: string): string {
   return bare;
 }
 
-function lookupWithPrefixMatch(table: Readonly<Record<string, number>>, bare: string): number | undefined {
+function isBoundaryPrefixMatch(candidate: string, key: string): boolean {
+  if (candidate === key) return true;
+  if (!candidate.startsWith(key)) return false;
+  const nextChar = candidate[key.length];
+  return nextChar === '-' || nextChar === '[';
+}
+
+function normalizeModelLookupId(bare: string): string {
+  return bare
+    .trim()
+    .replace(/\s*\(([^)]+)\)\s*/g, ' $1 ')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-');
+}
+
+/**
+ * Look up a model's context window from a static table using separator-boundary
+ * prefix matching (`-` or `[`), shared across both raw model IDs and normalized
+ * display labels so unregistered stems (e.g. `gemini-3.1-promax`, `gemini-4-neonatal`,
+ * `claude-fable-50`) never over-match.
+ */
+export function lookupModelWindow(table: Readonly<Record<string, number>>, model: string): number | undefined {
+  const bare = stripProviderPrefix(model).trim();
+  if (!bare) return undefined;
   if (table[bare] != null) return table[bare];
-  // Prefix match (e.g. 'claude-opus-4-6-20260101' matches 'claude-opus-4-6')
   for (const [key, value] of Object.entries(table)) {
-    if (bare.startsWith(key)) return value;
+    if (isBoundaryPrefixMatch(bare, key)) return value;
+  }
+  const normalized = normalizeModelLookupId(bare);
+  if (table[normalized] != null) return table[normalized];
+  for (const [key, value] of Object.entries(table)) {
+    if (isBoundaryPrefixMatch(normalized, key.toLowerCase())) return value;
   }
   return undefined;
 }
@@ -79,5 +117,5 @@ function lookupWithPrefixMatch(table: Readonly<Record<string, number>>, bare: st
  * carrier report or a Manual override.
  */
 export function getContextWindowFallback(model: string): number | undefined {
-  return lookupWithPrefixMatch(CONTEXT_WINDOW_SIZES, stripProviderPrefix(model));
+  return lookupModelWindow(CONTEXT_WINDOW_SIZES, model);
 }

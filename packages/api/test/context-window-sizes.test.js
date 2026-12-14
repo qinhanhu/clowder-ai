@@ -27,7 +27,17 @@ describe('getContextWindowFallback', () => {
     assert.equal(getContextWindowFallback('glm-5.2[1m]'), 1_000_000);
     assert.equal(getContextWindowFallback('gemini-2.5-pro'), 1_000_000);
     assert.equal(getContextWindowFallback('gemini-3-pro'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-3-flash'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-3.1-pro'), 1_000_000);
     assert.equal(getContextWindowFallback('gemini-3.1-pro-preview'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-3.5-flash'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-3.6-flash'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-3.7-flash'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-3.8-flash'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-4-neon'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-4-argon'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-4-carbon'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-4-hydrogen'), 1_000_000);
   });
 
   test('returns prefix match for versioned models', async () => {
@@ -35,6 +45,82 @@ describe('getContextWindowFallback', () => {
     assert.equal(getContextWindowFallback('claude-sonnet-4-6-20260101'), 1_000_000);
     assert.equal(getContextWindowFallback('gpt-5.3-turbo'), 128_000);
     assert.equal(getContextWindowFallback('gemini-2.5-pro-exp'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-3-flash-preview'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-3.1-pro-high'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-3.8-flash-high'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-4-neon-high'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-4-neon-xhigh'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-4-argon-high'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-4-carbon-medium'), 1_000_000);
+    assert.equal(getContextWindowFallback('gemini-4-hydrogen-low'), 1_000_000);
+    assert.equal(getContextWindowFallback('google/gemini-4-neon-high'), 1_000_000);
+    assert.equal(getContextWindowFallback('google/gemini-4-neon-xhigh'), 1_000_000);
+  });
+
+  test('resolves migrated AGY Gemini display labels and gemini-4-neon-high reported/unreported paths', async () => {
+    const { resolveContextCapacity } = await import('../dist/config/context-capacity.js');
+    const displayLabels = [
+      'Gemini 3.1 Pro (High)',
+      'Gemini 3.1 Pro (Low)',
+      'Gemini 3.5 Flash (High)',
+      'Gemini 3.6 Flash (High)',
+      'Gemini 3.8 Flash (High)',
+      'Gemini 4 Neon (High)',
+      'Gemini 4 Neon (XHigh)',
+      'Gemini 4 Argon (High)',
+      'google/Gemini 3.1 Pro (High)',
+    ];
+    for (const model of displayLabels) {
+      assert.equal(getContextWindowFallback(model), 1_000_000, `expected 1M catalog window for ${model}`);
+      const capacity = resolveContextCapacity({
+        catId: 'gemini',
+        memberWindowTokens: null,
+        model,
+      });
+      assert.equal(capacity.source, 'catalog', `expected catalog source for ${model}`);
+      assert.equal(capacity.windowTokens, 1_000_000, `expected 1M Auto window for ${model}`);
+      assert.equal(capacity.actionable, false, `catalog fallback for ${model} must stay non-actionable`);
+    }
+
+    // Both unreported (catalog 1M) and reported (carrier-reported wins) paths for gemini-4-neon-high.
+    const unreported = resolveContextCapacity({
+      catId: 'gemini',
+      memberWindowTokens: null,
+      model: 'gemini-4-neon-high',
+    });
+    assert.equal(unreported.source, 'catalog');
+    assert.equal(unreported.windowTokens, 1_000_000);
+
+    const reported = resolveContextCapacity({
+      catId: 'gemini',
+      memberWindowTokens: null,
+      reportedWindowSize: 1_048_576,
+      model: 'gemini-4-neon-high',
+    });
+    assert.equal(reported.source, 'reported');
+    assert.equal(reported.windowTokens, 1_048_576);
+    assert.equal(reported.actionable, true);
+
+    // Unverified/unknown display labels and raw IDs without a separator boundary must remain unresolved.
+    for (const unknown of [
+      'claude-opus-5-5-high',
+      'Claude Opus 5.5 (High)',
+      'gemini-3.1-promax',
+      'google/gemini-3.1-promax',
+      'gemini-4-neonatal',
+      'google/gemini-4-neonatal',
+      'Gemini 3.1 ProMax',
+      'Gemini 4 Neonatal (High)',
+      'Gemini 3.9 Flash (High)',
+    ]) {
+      assert.equal(getContextWindowFallback(unknown), undefined, `unexpected match for ${unknown}`);
+      const capacity = resolveContextCapacity({
+        catId: 'gemini',
+        memberWindowTokens: null,
+        model: unknown,
+      });
+      assert.equal(capacity.source, 'unresolved', `expected unresolved capacity for ${unknown}`);
+    }
   });
 
   test('returns undefined for unknown models', async () => {
@@ -127,6 +213,7 @@ describe('getKnownMinContextWindow / resolveContextWindow', () => {
 
   test('returns undefined when no authoritative floor is known', async () => {
     assert.equal(getKnownMinContextWindow('claude-sonnet-4-5'), undefined);
+    assert.equal(getKnownMinContextWindow('claude-fable-50'), undefined);
     assert.equal(getKnownMinContextWindow('gpt-5.3'), undefined);
     assert.equal(getKnownMinContextWindow(''), undefined);
   });
