@@ -3,8 +3,12 @@ import { isAbsolute, resolve } from 'node:path';
 
 const WINDOWS_ABSOLUTE_PATH_PATTERN = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 
-function isAbsoluteMcpPath(value: string): boolean {
+export function isAbsoluteMcpPath(value: string): boolean {
   return isAbsolute(value) || WINDOWS_ABSOLUTE_PATH_PATTERN.test(value);
+}
+
+export function isPathLikeMcpCommand(command: string): boolean {
+  return isAbsoluteMcpPath(command) || command.startsWith('.') || command.includes('/') || command.includes('\\');
 }
 
 export function resolveMcpWorkingDir(workingDir: string | undefined, projectRoot: string): string | undefined {
@@ -34,9 +38,7 @@ export function resolveMcpArgs(
 }
 
 export function resolveMcpCommand(command: string, workingDir: string | undefined, projectRoot: string): string {
-  const pathLike =
-    isAbsoluteMcpPath(command) || command.startsWith('.') || command.includes('/') || command.includes('\\');
-  if (!pathLike || isAbsoluteMcpPath(command)) return command;
+  if (!isPathLikeMcpCommand(command) || isAbsoluteMcpPath(command)) return command;
   if (workingDir) {
     const fromWorkDir = resolve(workingDir, command);
     if (existsSync(fromWorkDir)) return fromWorkDir;

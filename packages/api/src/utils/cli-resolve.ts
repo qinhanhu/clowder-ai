@@ -188,7 +188,7 @@ export function resolveCliCommand(command: string, opts?: { skipPathProbe?: bool
   return null;
 }
 
-function isExecutableFile(path: string): boolean {
+export function isExecutableFile(path: string): boolean {
   try {
     if (!statSync(path).isFile()) return false;
     accessSync(path, IS_WINDOWS ? constants.F_OK : constants.X_OK);
@@ -198,15 +198,19 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
+export function windowsExecutableExtensions(): string[] {
+  return (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map((ext) => ext.trim())
+    .filter(Boolean);
+}
+
 /** Match PATH directory precedence without starting a shell or which/where. */
 export function resolveCliPathEntry(command: string, { absoluteOnly = false } = {}): string | null {
   const hasPath = isAbsolute(command) || /[\\/]/.test(command);
   const searchPath = process.env.PATH ?? process.env.Path ?? (IS_WINDOWS ? '' : '/usr/bin:/bin');
   const directories = hasPath ? [''] : searchPath.split(delimiter);
-  const extensions =
-    IS_WINDOWS && !/\.[^\\/]+$/.test(command)
-      ? ['', ...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')]
-      : [''];
+  const extensions = IS_WINDOWS && !/\.[^\\/]+$/.test(command) ? ['', ...windowsExecutableExtensions()] : [''];
   for (const directory of directories) {
     const path = directory.replace(/^"|"$/g, '');
     if (absoluteOnly && !isAbsolute(path)) continue;

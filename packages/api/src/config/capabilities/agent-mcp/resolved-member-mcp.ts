@@ -93,7 +93,7 @@ export async function resolveMemberMcp({
         !legacyNodeRepl.allowCrossCarrier &&
         !legacyNodeRepl.discoveredFromAliases?.length &&
         !legacyNodeRepl.sourceVariants?.length;
-      for (const server of resolveServersForCat(config, catId, { accessScope })) {
+      for (const server of resolveServersForCat(config, catId, { accessScope, configSourceRoot })) {
         managedNames.push(server.name);
         if (!server.enabled) {
           servers.push({ ...server, env: undefined, headers: undefined, catCafe: false, plugin: false });

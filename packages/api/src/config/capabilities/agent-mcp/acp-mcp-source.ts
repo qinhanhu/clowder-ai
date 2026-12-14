@@ -1,5 +1,6 @@
 import type { AcpMcpServer } from '../../../domains/cats/services/agents/providers/acp/types.js';
-import { resolveBinaryRoot } from '../capability-orchestrator.js';
+import { resolveBinaryRoot, resolveClientIdForCat } from '../capability-orchestrator.js';
+import { isMcpCommandCompatibleWithProvider } from '../codex-bundled-mcp.js';
 import { assertMappedCapabilitySource, resolveInvokeCapabilityRoot } from '../invoke-capability-root.js';
 import { readInvocationMcpConfig } from '../invoke-mcp-config.js';
 import { isRetiredHostMcpDescriptor } from '../mcp-constants.js';
@@ -17,6 +18,7 @@ export async function captureAcpMcpSources(input: {
 }) {
   const { projectRoot, catId, mcpSupport, mcpWhitelist, userProjectRoot } = input;
   const binaryRoot = resolveBinaryRoot(projectRoot);
+  const clientId = resolveClientIdForCat(catId);
   let servers: AcpMcpServer[];
   if (!mcpSupport) servers = [];
   else if (mcpWhitelist !== null) {
@@ -32,10 +34,16 @@ export async function captureAcpMcpSources(input: {
       configSourceRoot,
       accessScope,
     });
-  } else servers = input.legacyServers ?? [];
+  } else {
+    servers = (input.legacyServers ?? []).filter((server) => {
+      if (!('command' in server)) return true;
+      const env = Object.fromEntries(server.env.map(({ name, value }) => [name, value]));
+      return isMcpCommandCompatibleWithProvider({ ...server, env }, clientId, { projectRoot });
+    });
+  }
   if (mcpSupport && userProjectRoot && userProjectRoot !== projectRoot) {
     const names = new Set(servers.map((server) => server.name));
-    servers = [...servers, ...resolveUserProjectMcpServers(userProjectRoot, names)];
+    servers = [...servers, ...resolveUserProjectMcpServers(userProjectRoot, names, clientId)];
   }
   return captureSessionMcpServers(
     servers.filter((server) => !('command' in server && isRetiredHostMcpDescriptor(server.name, server, binaryRoot))),

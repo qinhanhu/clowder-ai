@@ -130,6 +130,96 @@ test('a codex-discovered MCP does not leak into other members tool surface', () 
   );
 });
 
+test('only Codex can launch the effective bundled Node REPL, including overrides and per-source variants', async (t) => {
+  const root = await tempRoot(t);
+  const bundled = { command: '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl', args: [] };
+  const configFor = (overrides) => configOf([entry({ id: 'node_repl', source: 'external', ...overrides })]);
+  const base = configFor({ mcpServer: bundled });
+  assert.equal(resolveServersForCat(base, 'codex').find((s) => s.name === 'node_repl')?.enabled, true);
+  for (const [catId, discoveredFrom] of [
+    ['gemini', 'gemini'],
+    ['antigravity', 'antigravity'],
+  ]) {
+    for (const config of [
+      base,
+      configFor({ discoveredFrom, mcpServerOverride: bundled }),
+      configFor({ discoveredFrom: 'codex', sourceVariants: [{ discoveredFrom, mcpServer: bundled }] }),
+      configFor({ discoveredFrom: 'codex', allowCrossCarrier: true, mcpServer: bundled }),
+      configFor({ mcpServer: { command: '/usr/bin/env', args: ['-i', bundled.command] } }),
+    ]) {
+      assert.equal(resolveServersForCat(config, catId).find((s) => s.name === 'node_repl')?.enabled, false, catId);
+      assert.deepEqual(
+        await resolveAcpMcpServers(root, ['node_repl'], {
+          catId,
+          mcpSupport: true,
+          capabilitiesConfig: config,
+        }),
+        [],
+      );
+    }
+    for (const config of [
+      configFor({ mcpServer: bundled, mcpServerOverride: mcp([bundled.command]) }),
+      configFor({ mcpServer: bundled, sourceVariants: [{ discoveredFrom, mcpServer: mcp() }] }),
+    ]) {
+      assert.equal(resolveServersForCat(config, catId).find((s) => s.name === 'node_repl')?.enabled, true);
+      assert.equal(
+        (
+          await resolveAcpMcpServers(root, ['node_repl'], {
+            catId,
+            mcpSupport: true,
+            capabilitiesConfig: config,
+          })
+        )[0]?.command,
+        'node',
+      );
+    }
+  }
+  await writeFile(
+    join(root, '.mcp.json'),
+    JSON.stringify({
+      mcpServers: { anotherName: bundled, node_repl: mcp(['private.mjs']) },
+    }),
+  );
+  assert.deepEqual(
+    resolveUserProjectMcpServers(root, new Set()).map((s) => s.name),
+    ['node_repl'],
+  );
+});
+
+test('legacy ACP and PATH resolution isolate the executed binary without removing independent tools', async (t) => {
+  const { captureAcpMcpSources } = await import('../dist/config/capabilities/agent-mcp/acp-mcp-source.js');
+  const root = await tempRoot(t);
+  const bin = '/Applications/Codex.app/Contents/Resources/cua_node/bin';
+  const command = bin + '/node_repl';
+  const legacyServers = [
+    { name: 'direct', command, args: [], env: [] },
+    { name: 'search', command: 'node_repl', args: [], env: [{ name: 'PATH', value: bin }] },
+    { name: 'custom', command: 'node', args: [command], env: [] },
+  ];
+  const input = { projectRoot: root, mcpSupport: true, mcpWhitelist: null, legacyServers };
+  const names = async (catId) => (await captureAcpMcpSources({ ...input, catId })).map((s) => s.name);
+  assert.deepEqual(await names('gemini'), ['custom']);
+  assert.deepEqual(await names('codex'), ['direct', 'search', 'custom']);
+});
+
+test('Node REPL isolation uses the active transport, working directory, PATH and env command', () => {
+  const bin = '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin';
+  const command = bin + '/node_repl';
+  const enabled = (mcpServer, catId = 'gemini') =>
+    resolveServersForCat(configOf([entry({ id: 'unrelated', source: 'external', mcpServer })]), catId).find(
+      (s) => s.name === 'unrelated',
+    )?.enabled;
+  for (const launch of [
+    { command: './node_repl', workingDir: bin },
+    { command: 'node_repl', env: { PATH: bin } },
+    { command: '/usr/bin/env', args: ['-S', '"' + command + '"'] },
+    { command: 'C:/Program Files/WindowsApps/OpenAI.Codex_1.0_x64__/app/resources/cua_node/bin/node_repl.exe' },
+  ])
+    assert.equal(enabled(launch), false);
+  assert.equal(enabled({ command, transport: 'streamableHttp', url: 'https://example.invalid/mcp' }, 'opus'), true);
+  assert.equal(enabled({ command: '/tools/custom/cua_node/bin/node_repl' }), true);
+});
+
 test('video plugin negative fixture: off -> analysis on -> both on -> analysis off', async (t) => {
   const root = await tempRoot(t);
   const config = configOf([

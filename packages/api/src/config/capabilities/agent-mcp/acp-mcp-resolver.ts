@@ -27,6 +27,7 @@ import {
   resolveDiscoveredVariant,
   resolvePencilCommand,
 } from '../capability-orchestrator.js';
+import { isCapabilityMcpCompatibleWithProvider, isMcpCommandCompatibleWithProvider } from '../codex-bundled-mcp.js';
 import { invocationPluginMcpConfig, projectInvocationPluginMcp } from '../invocation-plugin-mcp-view.js';
 import { assertMappedCapabilitySource } from '../invoke-capability-root.js';
 import { readInvocationMcpFile } from '../invoke-mcp-config.js';
@@ -368,6 +369,10 @@ export async function resolveAcpMcpServers(
           }
           continue;
         }
+        if (!isCapabilityMcpCompatibleWithProvider(serverConfig, memberClientId, { projectRoot: externalRoot })) {
+          carrierBlockedIds.add(name);
+          continue;
+        }
         const serverName = cap.pluginId ? cap.id.replaceAll(':', '__') : name;
         const server = capabilityEntryToAcpMcpServer(serverName, serverConfig, externalRoot);
         if (server) {
@@ -457,7 +462,11 @@ export function resolveDisabledServerIds(
  *
  * Returns [] if .mcp.json is missing or has no mcpServers key.
  */
-export function resolveUserProjectMcpServers(userProjectRoot: string, exclude: ReadonlySet<string>): AcpMcpServer[] {
+export function resolveUserProjectMcpServers(
+  userProjectRoot: string,
+  exclude: ReadonlySet<string>,
+  clientId?: string,
+): AcpMcpServer[] {
   const mcpJsonPath = join(userProjectRoot, '.mcp.json');
   const entries = readMcpJson(mcpJsonPath);
   const servers: AcpMcpServer[] = [];
@@ -469,6 +478,12 @@ export function resolveUserProjectMcpServers(userProjectRoot: string, exclude: R
       continue;
     }
     const server = toAcpMcpServer(name, entry);
+    if (
+      server &&
+      'command' in server &&
+      !isMcpCommandCompatibleWithProvider(entry, clientId, { projectRoot: userProjectRoot })
+    )
+      continue;
     if (server) servers.push(server);
   }
 

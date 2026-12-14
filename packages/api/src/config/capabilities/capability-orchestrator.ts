@@ -27,6 +27,7 @@ import { resolveKimiRuntimePaths } from '../../utils/kimi-cli-runtime.js';
 import { resolveCatCafeSkillsSource } from '../../utils/skill-source.js';
 import { configEventBus, createChangeSetId } from '../config-event-bus.js';
 import { migrateCapabilitiesV1ToV2 } from '../governance/capabilities-migration.js';
+import { isCapabilityMcpCompatibleWithProvider } from './codex-bundled-mcp.js';
 import { invocationPluginMcpConfig, projectInvocationPluginMcp } from './invocation-plugin-mcp-view.js';
 import {
   cleanStaleClaudeProjectOverrides,
@@ -1839,6 +1840,7 @@ export interface CliConfigPaths {
 const STREAMABLE_HTTP_PROVIDERS = new Set(['anthropic', 'openai', 'kimi', 'opencode']);
 
 interface ResolveServersForCatOptions {
+  configSourceRoot?: string;
   /** global = globalEnabled is the master switch; project = blockedCats is the project access source. */
   accessScope?: 'global' | 'project';
 }
@@ -1916,7 +1918,10 @@ export function resolveServersForCat(
         : hasUsableTransport(mcpServer);
     // F286/F333 source isolation: a server discovered from another CLI's config
     // stays bound to that carrier unless the capability explicitly opts in.
-    const carrierAllowed = isExternalMcpServerAllowedForCarrier(storedCapability, provider);
+    // Source metadata cannot authorize a Desktop-only binary. Inspect the winning launch config.
+    const carrierAllowed =
+      isExternalMcpServerAllowedForCarrier(storedCapability, provider) &&
+      isCapabilityMcpCompatibleWithProvider(mcpServer, provider, { projectRoot: options.configSourceRoot });
     // A source variant carries the switch its own CLI config declared; the
     // base switch still acts as a master off for every carrier.
     const sourceSwitch = variant?.enabled ?? true;
