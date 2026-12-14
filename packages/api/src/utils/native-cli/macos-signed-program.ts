@@ -35,15 +35,15 @@ async function physicalMacAppProgram(command: string, program: MacSignedAppProgr
   if (!program.appNames.includes(basename(appRoot))) return;
   const allowedRoots = program.allowedRoots ?? DEFAULT_ALLOWED_ROOTS;
   const parentDir = dirname(appRoot);
-  if (!allowedRoots.some((root) => pathsEqual(parentDir, root))) return;
+  if (!allowedRoots.includes(parentDir) || command !== join(parentDir, basename(appRoot), program.entry)) return;
 
   const resolvedApp = await realpath(appRoot).catch(() => undefined);
-  if (!resolvedApp || !pathsEqual(resolvedApp, appRoot)) return;
+  if (resolvedApp !== appRoot) return;
   const appStat = await lstat(resolvedApp, { bigint: true }).catch(() => undefined);
   if (!appStat?.isDirectory()) return;
 
   const resolvedExec = await realpath(command).catch(() => undefined);
-  if (!resolvedExec || !pathsEqual(resolvedExec, command)) return;
+  if (resolvedExec !== command) return;
   const execStat = await lstat(resolvedExec, { bigint: true }).catch(() => undefined);
   if (!execStat?.isFile()) return;
   if (!pathsEqual(join(resolvedApp, program.entry), resolvedExec)) return;
@@ -98,7 +98,7 @@ async function runCodesign(args: readonly string[], timeoutMs: number): Promise<
   return `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
 }
 
-export async function verifyMacSignedAppProgram(command: string, program: MacSignedAppProgram) {
+async function verifiedSnapshot(command: string, program: MacSignedAppProgram) {
   if (
     !/^[A-Z0-9]{10}$/.test(program.teamId) ||
     !program.helperIdentifier ||
@@ -110,9 +110,10 @@ export async function verifyMacSignedAppProgram(command: string, program: MacSig
   const physical = await physicalMacAppProgram(command, program);
   if (!physical) return;
 
-  const appVerify = await runCodesign(['--verify', '--strict', physical.appRoot], 10_000);
+  const requirement = `-R=anchor apple generic and certificate leaf[subject.OU] = "${program.teamId}"`;
+  const appVerify = await runCodesign(['--verify', '--strict', requirement, physical.appRoot], 10_000);
   if (appVerify === undefined) return;
-  const helperVerify = await runCodesign(['--verify', '--strict', physical.executable], 10_000);
+  const helperVerify = await runCodesign(['--verify', '--strict', requirement, physical.executable], 10_000);
   if (helperVerify === undefined) return;
 
   const appDetailsRaw = await runCodesign(['-dv', '--verbose=4', physical.appRoot], 5_000);
@@ -141,31 +142,39 @@ export async function verifyMacSignedAppProgram(command: string, program: MacSig
 
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(physical.executable)) hash.update(chunk);
-  const stamp = await lstat(physical.executable, { bigint: true });
-  const appStamp = await lstat(physical.appRoot, { bigint: true });
+  const after = await physicalMacAppProgram(command, program);
+  if (!after) return;
+  const { execStat: stamp, appStat: appStamp } = after;
   if (
     stamp.ino !== physical.execStat.ino ||
     stamp.dev !== physical.execStat.dev ||
     stamp.size !== physical.execStat.size ||
+    stamp.ctimeNs !== physical.execStat.ctimeNs ||
     stamp.mtimeNs !== physical.execStat.mtimeNs ||
     appStamp.ino !== physical.appStat.ino ||
     appStamp.dev !== physical.appStat.dev
   )
     return;
 
+  return { binaryDigest: hash.digest('hex'), stamp, appStamp };
+}
+
+export async function verifyMacSignedAppProgram(command: string, program: MacSignedAppProgram) {
+  const initial = await verifiedSnapshot(command, program);
+  if (!initial) return;
   return {
-    command: physical.executable,
-    binaryDigest: hash.digest('hex'),
+    command,
+    binaryDigest: initial.binaryDigest,
     async isCurrent() {
-      const current = await physicalMacAppProgram(physical.executable, program);
+      // The bundle's signature can change while the helper's stat fields stay identical.
+      const current = await verifiedSnapshot(command, program).catch(() => undefined);
       if (!current) return false;
       return (
-        stamp.ino === current.execStat.ino &&
-        stamp.dev === current.execStat.dev &&
-        stamp.size === current.execStat.size &&
-        stamp.mtimeNs === current.execStat.mtimeNs &&
-        appStamp.ino === current.appStat.ino &&
-        appStamp.dev === current.appStat.dev
+        initial.binaryDigest === current.binaryDigest &&
+        initial.stamp.ino === current.stamp.ino &&
+        initial.stamp.dev === current.stamp.dev &&
+        initial.appStamp.ino === current.appStamp.ino &&
+        initial.appStamp.dev === current.appStamp.dev
       );
     },
   };

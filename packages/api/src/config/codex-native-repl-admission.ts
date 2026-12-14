@@ -11,12 +11,32 @@ const desktopProgram = {
 
 const macDesktopProgram = {
   appNames: ['ChatGPT.app', 'Codex.app'],
-  bundleIds: ['com.openai.codex', 'com.openai.chat'],
+  bundleIds: ['com.openai.codex'],
   teamId: '2DC432GLL2',
   helperIdentifier: 'node_repl',
   entry: 'Contents/Resources/cua_node/bin/node_repl',
   allowedRoots: ['/Applications'],
 } as const;
+
+// The Desktop migration grant must match the worker's macOS recipe before asking for consent.
+const macEnvironment = new Set([
+  'BROWSER_USE_AVAILABLE_BACKENDS',
+  'BROWSER_USE_CODEX_APP_BUILD_FLAVOR',
+  'BROWSER_USE_CODEX_APP_VERSION',
+  'BROWSER_USE_TINYSKY_ENABLED',
+  'CODEX_CLI_PATH',
+  'CODEX_HOME',
+  'NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER',
+  'NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME',
+  'NODE_REPL_INSTRUCTIONS_USE_CASE_COMPUTER_USE',
+  'NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS',
+  'NODE_REPL_NODE_MODULE_DIRS',
+  'NODE_REPL_NODE_PATH',
+  'NODE_REPL_TRUSTED_CODE_PATHS',
+  'NODE_REPL_TRUSTED_SERVICES',
+  'NODE_REPL_LAZY_TRUSTED_WORKER',
+  'SKY_CUA_SERVICE_PATH',
+]);
 
 export async function admitCodexNativeRepl(
   server: McpServerDescriptor & { readonly legacyCodexDiscovery?: true },
@@ -37,16 +57,23 @@ export async function admitCodexNativeRepl(
     server.workingDir !== undefined
   )
     throw new Error('Codex V2: frozen legacy Node REPL launch is outside its exact grant');
-  const program =
-    process.platform === 'darwin'
-      ? await verifyMacSignedAppProgram(server.command, macDesktopProgram)
-      : await verifyWindowsStoreProgram(server.command, desktopProgram);
+  const mac = process.platform === 'darwin';
+  const program = mac
+    ? await verifyMacSignedAppProgram(server.command, macDesktopProgram)
+    : await verifyWindowsStoreProgram(server.command, desktopProgram);
   if (!program)
     throw new Error(
       'Codex V2: legacy Node REPL executable is outside its approved source. Use the registered Codex Desktop installation.',
     );
 
-  const variables = Object.entries(server.env ?? {}).map(([name, value]) => [name.toUpperCase(), value] as const);
+  const entries = Object.entries(server.env ?? {});
+  if (
+    mac &&
+    (entries.length !== macEnvironment.size ||
+      entries.some(([key, value]) => !macEnvironment.has(key) || typeof value !== 'string' || value.includes('\0')))
+  )
+    throw new Error('Codex V2: legacy Node REPL environment is outside the macOS Desktop grant');
+  const variables = entries.map(([name, value]) => [name.toUpperCase(), value] as const);
   const normalized = Object.fromEntries(variables);
   const names = Object.keys(normalized).sort();
   const frozenEnvironment = createHash('sha256')
@@ -60,7 +87,14 @@ export async function admitCodexNativeRepl(
     recipe: { command, cwd, helper, slots },
     env,
     fingerprint: createHash('sha256')
-      .update(JSON.stringify([binaryDigest, command.toLowerCase(), cwd.toLowerCase(), frozenEnvironment]))
+      .update(
+        JSON.stringify([
+          binaryDigest,
+          mac ? command : command.toLowerCase(),
+          mac ? cwd : cwd.toLowerCase(),
+          frozenEnvironment,
+        ]),
+      )
       .digest('hex'),
     binaryDigest,
     async isCurrent(current: typeof server) {

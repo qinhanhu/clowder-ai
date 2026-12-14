@@ -106,7 +106,7 @@ test(
 );
 
 test(
-  'the macOS signed app verification checks bundle and helper signatures once and fences tampering',
+  'the macOS signed app verification rechecks the application and helper before launch',
   {
     skip: process.platform !== 'darwin',
   },
@@ -186,7 +186,7 @@ test(
     const { verifyMacSignedAppProgram } = await import(moduleUrl.href);
     const descriptor = {
       appNames: ['ChatGPT.app', 'Codex.app'],
-      bundleIds: ['com.openai.codex', 'com.openai.chat'],
+      bundleIds: ['com.openai.codex'],
       teamId: '2DC432GLL2',
       helperIdentifier: 'node_repl',
       entry: 'Contents/Resources/cua_node/bin/node_repl',
@@ -199,9 +199,12 @@ test(
     assert.equal(verified.command, program);
     assert.equal(verified.binaryDigest, sha('synthetic macos node_repl bytes'));
     assert.equal(await verified.isCurrent(), true);
-    assert.equal(codesignCalls, 4);
+    assert.equal(codesignCalls, 8);
+    mode = 'app-verify-fail';
+    assert.equal(await verified.isCurrent(), false, 'the signature can change without a helper file change');
+    mode = 'valid';
 
-    // Tampered binary or symlink swap invalidates isCurrent without re-running codesign.
+    // Tampered binary or symlink swap invalidates isCurrent.
     await writeFile(program, 'tampered bytes');
     assert.equal(await verified.isCurrent(), false);
     await writeFile(program, 'synthetic macos node_repl bytes');
@@ -236,12 +239,79 @@ test(
     mode = 'valid';
     const prodDescriptor = {
       appNames: ['ChatGPT.app', 'Codex.app'],
-      bundleIds: ['com.openai.codex', 'com.openai.chat'],
+      bundleIds: ['com.openai.codex'],
       teamId: '2DC432GLL2',
       helperIdentifier: 'node_repl',
       entry: 'Contents/Resources/cua_node/bin/node_repl',
     } as const;
     assert.equal(await verifyMacSignedAppProgram(program, prodDescriptor), undefined);
+  },
+);
+
+test(
+  'installed macOS Codex reaches the bundled worker with the exact private Desktop environment',
+  {
+    skip: process.platform !== 'darwin' || !process.env.CLOWDER_TEST_MAC_NODE_REPL,
+  },
+  async (t) => {
+    const { admitCodexNativeRepl } = await import('../src/config/codex-native-repl-admission.js');
+    const { loadCodexFixturePackage } = await import('./helpers/declared-codex-exec.js');
+    const { packageRoot } = await loadCodexFixturePackage(t);
+    const { projectOrdinaryMcp } = await import(join(packageRoot, 'src/app-server/ordinary-mcp.mjs'));
+    const keys = [
+      'BROWSER_USE_AVAILABLE_BACKENDS',
+      'BROWSER_USE_CODEX_APP_BUILD_FLAVOR',
+      'BROWSER_USE_CODEX_APP_VERSION',
+      'BROWSER_USE_TINYSKY_ENABLED',
+      'CODEX_CLI_PATH',
+      'CODEX_HOME',
+      'NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER',
+      'NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME',
+      'NODE_REPL_INSTRUCTIONS_USE_CASE_COMPUTER_USE',
+      'NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS',
+      'NODE_REPL_NODE_MODULE_DIRS',
+      'NODE_REPL_NODE_PATH',
+      'NODE_REPL_TRUSTED_CODE_PATHS',
+      'NODE_REPL_TRUSTED_SERVICES',
+      'NODE_REPL_LAZY_TRUSTED_WORKER',
+      'SKY_CUA_SERVICE_PATH',
+    ];
+    const env = Object.fromEntries(keys.map((key) => [key, 'private-fixture-' + key]));
+    const command = process.env.CLOWDER_TEST_MAC_NODE_REPL;
+    assert.ok(command);
+    const source = {
+      args: [],
+      capabilityId: 'node_repl',
+      command,
+      enabled: true,
+      env,
+      legacyCodexDiscovery: true,
+      name: 'node_repl',
+      source: 'external',
+    } as const;
+    const admit = (variables: Record<string, string>) =>
+      admitCodexNativeRepl(
+        { ...source, env: variables },
+        packageRoot,
+        join(packageRoot, 'src/app-server/node-repl-helper.mjs'),
+      );
+    const granted = await admit(env);
+    assert.equal(await granted.isCurrent(source), true);
+    const workerEnv = { ...granted.env };
+    const nativeMcp = { legacy: true, definitions: [{ name: 'node_repl', verifiedDesktopNodeRepl: true }] };
+    const projected = projectOrdinaryMcp(
+      { servers: {}, shellExclusions: [], legacy: granted.recipe, nativeMcp },
+      workerEnv,
+    );
+    const server = projected.mcp_servers.node_repl;
+    assert.equal(server.args[1], command);
+    assert.deepEqual(server.env_vars, projected.shell_environment_policy.exclude);
+    assert.deepEqual(workerEnv, Object.fromEntries(keys.map((key) => [server.args[2] + key, env[key]])));
+    assert.doesNotMatch(JSON.stringify(projected), /private-fixture-/);
+    const { CODEX_HOME, ...missing } = env;
+    for (const invalid of [missing, { ...env, codex_home: CODEX_HOME }, { ...missing, EXTRA: CODEX_HOME }]) {
+      await assert.rejects(admit(invalid), /environment/);
+    }
   },
 );
 
