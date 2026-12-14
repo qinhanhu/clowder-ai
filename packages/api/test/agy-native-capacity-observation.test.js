@@ -7,7 +7,15 @@ import {
 } from '../dist/domains/cats/services/agents/invocation/invocation-capacity-snapshot.js';
 import { resolveManagedSessionPolicySnapshot } from '../dist/domains/cats/services/agents/invocation/session-policy-snapshot.js';
 
-test('the real invocation snapshot binds observed capacity without claiming a provider configuration or native report', () => {
+test('an unlisted model binds observed capacity without claiming a native window', () => {
+  checkObservedCapacity('gemini-unknown-fixture', null);
+});
+
+test('AGY observation constrains effective capacity without replacing the catalog window or becoming a native report', () => {
+  checkObservedCapacity('gemini-4-carbon-high', 1_000_000);
+});
+
+function checkObservedCapacity(model, expectedNativeWindow) {
   const catId = 'test-f325-observed-capacity';
   const savedConfigs = catRegistry.getAllConfigs();
   catRegistry.register(catId, {
@@ -16,7 +24,7 @@ test('the real invocation snapshot binds observed capacity without claiming a pr
     displayName: 'fixture',
     mentionPatterns: [],
     clientId: 'google',
-    defaultModel: 'gemini-4-carbon-high',
+    defaultModel: model,
     mcpSupport: false,
     avatar: '/fixture.svg',
     color: { primary: '#123456', secondary: '#ffffff' },
@@ -37,6 +45,8 @@ test('the real invocation snapshot binds observed capacity without claiming a pr
     };
     const before = resolveInvocationCapacitySnapshot({ catId, service });
     assert.equal(before.capacity.actionable, false);
+    assert.equal(before.capacity.source, expectedNativeWindow === null ? 'unresolved' : 'catalog');
+    assert.equal(before.nativeWindowTokens, expectedNativeWindow);
     const observedWindow = {
       provider: 'google',
       carrier: 'agy_stream_json',
@@ -58,7 +68,7 @@ test('the real invocation snapshot binds observed capacity without claiming a pr
     assert.equal(after.capacity.inputCeilingTokens, 495499);
     assert.equal(after.capacity.actionable, true);
     assert.equal(after.binding.source, 'observed');
-    assert.equal(after.nativeWindowTokens, null);
+    assert.equal(after.nativeWindowTokens, before.nativeWindowTokens);
     assert.equal(after.capability.reportsRuntimeWindow, false);
     assert.equal(
       applyUsageEvidenceToInvocationSnapshot({
@@ -132,4 +142,4 @@ test('the real invocation snapshot binds observed capacity without claiming a pr
     catRegistry.reset();
     for (const [id, config] of Object.entries(savedConfigs)) catRegistry.register(id, config);
   }
-});
+}

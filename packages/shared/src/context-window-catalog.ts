@@ -79,15 +79,6 @@ function isBoundaryPrefixMatch(candidate: string, key: string): boolean {
   return nextChar === '-' || nextChar === '[';
 }
 
-function normalizeModelLookupId(bare: string): string {
-  return bare
-    .trim()
-    .replace(/\s*\(([^)]+)\)\s*/g, ' $1 ')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '-');
-}
-
 /**
  * Look up a model's context window from a static table using separator-boundary
  * prefix matching (`-` or `[`), shared across both raw model IDs and normalized
@@ -97,14 +88,9 @@ function normalizeModelLookupId(bare: string): string {
 export function lookupModelWindow(table: Readonly<Record<string, number>>, model: string): number | undefined {
   const bare = stripProviderPrefix(model).trim();
   if (!bare) return undefined;
-  if (table[bare] != null) return table[bare];
+  if (Object.hasOwn(table, bare)) return table[bare];
   for (const [key, value] of Object.entries(table)) {
     if (isBoundaryPrefixMatch(bare, key)) return value;
-  }
-  const normalized = normalizeModelLookupId(bare);
-  if (table[normalized] != null) return table[normalized];
-  for (const [key, value] of Object.entries(table)) {
-    if (isBoundaryPrefixMatch(normalized, key.toLowerCase())) return value;
   }
   return undefined;
 }
