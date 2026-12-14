@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'smol-toml';
+import { isValidExternalHttpsServerName, normalizeExternalHttpsUrl } from './codex-external-http-mcp-admission.js';
 import { codexProjectConfigDirectories } from './codex-project-config-projection.js';
 
 export function codexConfigRecord(value: unknown): Record<string, unknown> {
@@ -341,6 +342,11 @@ export function readCodexLaunchProjection(
         Object.keys(server).every((key) => allowedNodeReplKeys.has(key)) &&
         (server.env === undefined ||
           (Boolean(serverEnv) && Object.values(serverEnv!).every((val) => typeof val === 'string')));
+      const allowedExternalHttpKeys = new Set(['url', 'enabled', 'startup_timeout_sec', 'tool_timeout_sec']);
+      const normalizedExternalHttpsUrl =
+        isValidExternalHttpsServerName(name) && Object.keys(server).every((key) => allowedExternalHttpKeys.has(key))
+          ? normalizeExternalHttpsUrl(server.url)
+          : undefined;
       return {
         name,
         digest: createHash('sha256').update(JSON.stringify(value)).digest('hex'),
@@ -350,6 +356,12 @@ export function readCodexLaunchProjection(
           argsList.every((arg) => typeof arg === 'string') &&
           Object.keys(server).every((key) => key === 'command' || key === 'args'),
         ...(verifiedDesktopNodeRepl ? { verifiedDesktopNodeRepl: true } : {}),
+        ...(normalizedExternalHttpsUrl
+          ? {
+              externalHttpsUrl: normalizedExternalHttpsUrl,
+              ...(server.enabled === false ? { nativeDisabled: true as const } : {}),
+            }
+          : {}),
       };
     }),
     shellEnvironmentExclusions,

@@ -15,6 +15,7 @@ import {
   matchesRuntimeOfficialAgentProvider,
 } from '../../domains/plugin/declared/agent-adapter-official-clients.js';
 import type { AgentAdapterV2HostContext } from '../../domains/plugin/declared/agent-adapter-session-provider.js';
+import { requireExternalHttpMcpConsent } from '../../domains/runtime-interaction/codex-external-http-mcp-consent.js';
 import { requireLegacyNodeReplConsent } from '../../domains/runtime-interaction/codex-node-repl-migration-consent.js';
 import { loopbackProxyEnvironment } from '../../utils/native-cli/loopback-proxy-environment.js';
 import { pathsEqual } from '../../utils/project-path.js';
@@ -25,6 +26,7 @@ import { usesNativeToolConfiguration } from '../cat-account-binding.js';
 import { isCatAvailable } from '../cat-config-loader.js';
 import { finalizeCodexAccountEnvironment } from '../codex-account-environment.js';
 import { resolveCodexAccountLaunch } from '../codex-account-launch.js';
+import { admitCodexExternalHttpServers } from '../codex-external-http-mcp-admission.js';
 import { readCodexLaunchProjection } from '../codex-launch-config.js';
 import { assertOrdinaryCodexPolicies } from '../codex-managed-support.js';
 import { admitCodexNativeRepl } from '../codex-native-repl-admission.js';
@@ -196,11 +198,23 @@ export async function planOrdinaryCodexProcess(
   const projection = readCodexLaunchProjection(profile.credentialHome, cwd, [], { nativeHome: inherited.HOME });
   if (profile.nativeMcpDefinitionDigest !== projection.nativeMcpDefinitionDigest)
     rejected('ordinary Codex native MCP inventory changed');
+  const nonLegacyServers = mcp ? mcp.servers.filter((server) => server !== legacy) : [];
+  const externalHttp = admitCodexExternalHttpServers(
+    nonLegacyServers,
+    projection.nativeMcpDefinitions,
+    cwd,
+    callback?.CAT_CAFE_API_URL,
+  );
+  const externalHttpGrant = externalHttp.grant;
   // A resolved member inventory is exhaustive. Even an empty native profile can
   // load ambient account Apps, which the signed worker will correctly reject.
   const nativeMcp =
-    profile.hasConfiguredMcp || legacy || mcp?.resolved
-      ? { legacy: Boolean(legacy), definitions: projection.nativeMcpDefinitions }
+    profile.hasConfiguredMcp || legacy || externalHttpGrant || mcp?.resolved
+      ? {
+          legacy: Boolean(legacy),
+          definitions: projection.nativeMcpDefinitions,
+          ...(externalHttpGrant ? { externalHttp: externalHttpGrant.admitted } : {}),
+        }
       : undefined;
   if (
     role.mcpSupport !== false &&
@@ -216,15 +230,30 @@ export async function planOrdinaryCodexProcess(
       )
     : undefined;
   const assertLegacyCurrent = async () => {
-    if (!legacyProjection) return;
+    if (!legacyProjection && !externalHttpGrant) return;
     const catId = scope.execution.catId;
     if (!ordinaryCodexRole(catId)) rejected('ordinary Codex role is no longer active');
     const current = await captureNativeMemberMcp(catId, cwd, mcp?.globalPolicy);
-    const currentLegacy = current.servers.find((server) => server.enabled && server.name === 'node_repl');
-    if (!currentLegacy || !(await legacyProjection.isCurrent(currentLegacy)))
-      rejected('the approved legacy Node REPL configuration changed before launch');
+    if (legacyProjection) {
+      const currentLegacy = current.servers.find((server) => server.enabled && server.name === 'node_repl');
+      if (!currentLegacy || !(await legacyProjection.isCurrent(currentLegacy)))
+        rejected('the approved legacy Node REPL configuration changed before launch');
+    }
+    if (externalHttpGrant) {
+      const currentProjection = readCodexLaunchProjection(profile.credentialHome, cwd, [], {
+        nativeHome: inherited.HOME,
+      });
+      if (
+        profile.nativeMcpDefinitionDigest !== currentProjection.nativeMcpDefinitionDigest ||
+        !externalHttpGrant.isCurrent(
+          current.servers.filter((server) => !(server.enabled && server.name === 'node_repl')),
+          currentProjection.nativeMcpDefinitions,
+        )
+      )
+        rejected('the approved external HTTPS MCP configuration changed before launch');
+    }
   };
-  if (legacyProjection) {
+  if (legacyProjection || externalHttpGrant) {
     const { audit, interactionPort } = ordinary;
     const { execution, projectRoot } = scope;
     if (
@@ -234,33 +263,60 @@ export async function planOrdinaryCodexProcess(
       audit.invocationId !== execution.invocationId ||
       audit.catId !== execution.catId
     )
-      rejected('legacy Node REPL owner coordinates are unavailable');
-    await requireLegacyNodeReplConsent({
-      owner: { userId: audit.userId, threadId: audit.threadId, catId: audit.catId, invocationId: audit.invocationId },
-      projectRoot,
-      cwd,
-      profileRevision: profile.revision,
-      fingerprint: legacyProjection.fingerprint,
-      binaryDigest: legacyProjection.binaryDigest,
-      port: interactionPort,
-      signal,
-      assertCurrent: assertLegacyCurrent,
-    });
+      rejected(
+        legacyProjection
+          ? 'legacy Node REPL owner coordinates are unavailable'
+          : 'external HTTPS MCP owner coordinates are unavailable',
+      );
+    if (legacyProjection) {
+      await requireLegacyNodeReplConsent({
+        owner: { userId: audit.userId, threadId: audit.threadId, catId: audit.catId, invocationId: audit.invocationId },
+        projectRoot,
+        cwd,
+        profileRevision: profile.revision,
+        fingerprint: legacyProjection.fingerprint,
+        binaryDigest: legacyProjection.binaryDigest,
+        port: interactionPort,
+        signal,
+        assertCurrent: assertLegacyCurrent,
+      });
+    }
+    if (externalHttpGrant) {
+      await requireExternalHttpMcpConsent({
+        owner: { userId: audit.userId, threadId: audit.threadId, catId: audit.catId, invocationId: audit.invocationId },
+        projectRoot,
+        cwd,
+        profileRevision: `${profile.revision}:${externalHttpGrant.fingerprint}`,
+        fingerprint: externalHttpGrant.fingerprint,
+        servers: externalHttpGrant.admitted,
+        port: interactionPort,
+        signal,
+        assertCurrent: assertLegacyCurrent,
+      });
+    }
   }
   const {
-    servers,
+    servers: gatewayServers,
     policy: mcpPolicy,
     credentials,
   } = mcp?.available && callback
     ? await prepareMemberSharedHttpMcp(
-        { ...mcp, servers: mcp.servers.filter((server) => server !== legacy) },
+        { ...mcp, servers: externalHttp.remainingServers },
         callback,
         scope.execution.invocationId,
         signal,
       )
     : { servers: {}, policy: [], credentials: [] };
-  if (legacy && Object.hasOwn(servers, legacy.name))
+  if (legacy && Object.hasOwn(gatewayServers, legacy.name))
     rejected('ordinary Codex cannot replace an approved native MCP server');
+  const servers: Record<string, Record<string, unknown>> = { ...gatewayServers };
+  if (externalHttpGrant) {
+    for (const entry of externalHttpGrant.admitted) {
+      if (Object.hasOwn(servers, entry.name) || entry.name === legacy?.name)
+        rejected('ordinary Codex cannot replace an approved external HTTPS MCP server');
+      servers[entry.name] = { type: 'http', url: entry.url, enabled: true };
+    }
+  }
   const { shellEnvironmentExclusions } = projection;
   const recipe = {
     kind: 'ordinary',

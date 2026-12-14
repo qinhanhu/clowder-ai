@@ -8,6 +8,7 @@ import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { RuntimeInteractionCardRef, RuntimeInteractionRequest } from '@cat-cafe/shared';
 import Fastify from 'fastify';
+import { requireExternalHttpMcpConsent } from '../src/domains/runtime-interaction/codex-external-http-mcp-consent.js';
 import { requireLegacyNodeReplConsent } from '../src/domains/runtime-interaction/codex-node-repl-migration-consent.js';
 import { RuntimeInteractionService } from '../src/domains/runtime-interaction/RuntimeInteractionService.js';
 import { InMemoryRuntimeInteractionStore } from '../src/domains/runtime-interaction/stores/InMemoryRuntimeInteractionStore.js';
@@ -431,4 +432,102 @@ test('the exact owner card gates legacy Node REPL and rejects a changed frozen v
   await requireLegacyNodeReplConsent(initial);
   await requireLegacyNodeReplConsent(differentWorktree);
   assert.equal(count, 3);
+});
+
+test('external HTTPS MCP consent card binds owner, URLs, and worktree and rejects tampered or declined sets', async (t) => {
+  const root = makePrivateAgentTestDirectory('codex-ext-http-consent-');
+  const originalData = process.env.CAT_CAFE_DATA_DIR;
+  process.env.CAT_CAFE_DATA_DIR = root;
+  const app = Fastify();
+  const signal = new AbortController();
+  t.after(async () => {
+    signal.abort();
+    if (originalData === undefined) delete process.env.CAT_CAFE_DATA_DIR;
+    else process.env.CAT_CAFE_DATA_DIR = originalData;
+    await app.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  let published: { request: RuntimeInteractionRequest; cardRef: RuntimeInteractionCardRef } | undefined;
+  let count = 0;
+  const service = new RuntimeInteractionService({
+    store: new InMemoryRuntimeInteractionStore(),
+    hostEpoch: 'host-fixture',
+    cardPublisher: {
+      prepare: async (request) => ({
+        threadId: request.owner.threadId,
+        messageId: 'message-' + request.interactionId,
+        blockId: 'runtime-interaction:' + request.interactionId,
+      }),
+      publish: async (request, cardRef) => {
+        published = { request, cardRef };
+        count++;
+      },
+      isLive: async () => true,
+    },
+  });
+  await app.register(runtimeInteractionRoutes, { service });
+  const servers = [
+    { name: 'aone-km', url: 'https://fixture.invalid/aone-km' },
+    { name: 'dingtalk-doc', url: 'https://fixture.invalid/dingtalk-doc' },
+  ] as const;
+  const fpA = sha('aone-km+dingtalk-doc');
+  let validNow = true;
+  const base = {
+    owner: { userId: 'owner-a', catId: 'codex-fixture', invocationId: 'turn-1', threadId: 'thread-a' },
+    projectRoot: root,
+    cwd: join(root, 'worktree-a'),
+    profileRevision: `rev-1:${fpA}`,
+    fingerprint: fpA,
+    servers,
+    port: service,
+    signal: signal.signal,
+    async assertCurrent() {
+      assert.equal(validNow, true, 'external HTTPS MCP configuration changed');
+    },
+  };
+  const decide = async (choice: 'retain' | 'decline', expectedFingerprint: string) => {
+    for (let attempt = 0; attempt < 100 && !published; attempt++) await setTimeout(10);
+    assert.ok(published);
+    const { request, cardRef } = published;
+    published = undefined;
+    assert.equal(request.kind, 'approval');
+    assert.equal(request.provider.method, 'external_http_mcp/direct');
+    assert.equal(request.provider.requestId, expectedFingerprint);
+    assert.ok(request.description?.includes('https://fixture.invalid/aone-km'));
+    assert.ok(request.description?.includes('x-callback-token'));
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/runtime-interactions/' + request.interactionId + '/respond',
+      headers: { 'x-cat-cafe-user': request.owner.userId },
+      payload: { cardRef, response: { kind: 'decision', decisionId: choice } },
+    });
+    assert.equal(res.statusCode, 200);
+  };
+
+  const first = requireExternalHttpMcpConsent(base);
+  await decide('retain', fpA);
+  await first;
+  // Reused on next turn without prompting again.
+  await requireExternalHttpMcpConsent({ ...base, owner: { ...base.owner, invocationId: 'turn-2' } });
+  assert.equal(count, 1);
+
+  // Mid-flight tampering fails closed via assertCurrent.
+  validNow = false;
+  await assert.rejects(requireExternalHttpMcpConsent(base), /external HTTPS MCP configuration changed/);
+  validNow = true;
+
+  // Toggling to a different server set prompts cleanly, and decline is remembered.
+  const fpB = sha('aone-km-only');
+  const nextSet = {
+    ...base,
+    owner: { ...base.owner, invocationId: 'turn-3' },
+    profileRevision: `rev-1:${fpB}`,
+    fingerprint: fpB,
+    servers: [servers[0]],
+  };
+  const declined = assert.rejects(requireExternalHttpMcpConsent(nextSet), /owner rejected/);
+  await decide('decline', fpB);
+  await declined;
+  await assert.rejects(requireExternalHttpMcpConsent(nextSet), /changed or rejected/);
+  assert.equal(count, 2);
 });

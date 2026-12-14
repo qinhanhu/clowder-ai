@@ -390,3 +390,141 @@ test('missing callback credentials reject ordinary MCP launch before discovery',
   await assert.rejects(fixture.plan(), /shared_mcp_launch_credentials/);
   assert.equal(fixture.calls.length, 0);
 });
+
+test('projects verified native external HTTPS MCPs and admits only exact dual-bound entries without callback credentials', async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+  const { readCodexLaunchProjection } = await import('../src/config/codex-launch-config.js');
+  const { admitCodexExternalHttpServers } = await import('../src/config/codex-external-http-mcp-admission.js');
+  const root = mkdtempSync(join(tmpdir(), 'codex-external-http-'));
+  try {
+    const home = join(root, 'home');
+    const codexDir = join(home, '.codex');
+    mkdirSync(codexDir, { recursive: true });
+    writeFileSync(
+      join(codexDir, 'config.toml'),
+      [
+        '[mcp_servers.aone-km]',
+        'url = "https://fixture.invalid/aone-km"',
+        'startup_timeout_sec = 30',
+        '',
+        '[mcp_servers.dingtalk-doc]',
+        'url = "https://fixture.invalid/dingtalk-doc"',
+        '',
+        '[mcp_servers.disabled-remote]',
+        'url = "https://fixture.invalid/disabled"',
+        'enabled = false',
+        '',
+        '[mcp_servers.insecure-http]',
+        'url = "http://fixture.invalid/http"',
+        '',
+        '[mcp_servers.loopback-sneak]',
+        'url = "https://127.0.0.1:3004/api/member-mcp/mcp"',
+        '',
+        '[mcp_servers.bearer-remote]',
+        'url = "https://fixture.invalid/bearer"',
+        'bearer_token_env_var = "SECRET_TOKEN"',
+      ].join('\n'),
+      'utf8',
+    );
+    const projection = readCodexLaunchProjection(codexDir, root, [], { nativeHome: home });
+    const byName = new Map(projection.nativeMcpDefinitions.map((def) => [def.name, def]));
+    assert.equal(byName.get('aone-km')?.externalHttpsUrl, 'https://fixture.invalid/aone-km');
+    assert.equal(byName.get('aone-km')?.nativeDisabled, undefined);
+    assert.equal(byName.get('dingtalk-doc')?.externalHttpsUrl, 'https://fixture.invalid/dingtalk-doc');
+    assert.equal(byName.get('disabled-remote')?.externalHttpsUrl, 'https://fixture.invalid/disabled');
+    assert.equal(byName.get('disabled-remote')?.nativeDisabled, true);
+    assert.equal(byName.get('insecure-http')?.externalHttpsUrl, undefined);
+    assert.equal(byName.get('loopback-sneak')?.externalHttpsUrl, undefined);
+    assert.equal(byName.get('bearer-remote')?.externalHttpsUrl, undefined);
+
+    const servers = [
+      {
+        name: 'aone-km',
+        source: 'external' as const,
+        enabled: true,
+        transport: 'streamableHttp' as const,
+        url: 'https://fixture.invalid/aone-km',
+        command: '',
+        args: [],
+        catCafe: false,
+        plugin: false,
+      },
+      {
+        name: 'dingtalk-doc',
+        source: 'external' as const,
+        enabled: true,
+        transport: 'streamableHttp' as const,
+        url: 'https://fixture.invalid/dingtalk-doc',
+        command: '',
+        args: [],
+        catCafe: false,
+        plugin: false,
+      },
+      // Must NOT be admitted: URL mismatch, native-disabled, external-only, headers present
+      {
+        name: 'external-only',
+        source: 'external' as const,
+        enabled: true,
+        transport: 'streamableHttp' as const,
+        url: 'https://fixture.invalid/only-in-capabilities',
+        command: '',
+        args: [],
+        catCafe: false,
+        plugin: false,
+      },
+      {
+        name: 'disabled-remote',
+        source: 'external' as const,
+        enabled: true,
+        transport: 'streamableHttp' as const,
+        url: 'https://fixture.invalid/disabled',
+        command: '',
+        args: [],
+        catCafe: false,
+        plugin: false,
+      },
+      {
+        name: 'with-headers',
+        source: 'external' as const,
+        enabled: true,
+        transport: 'streamableHttp' as const,
+        url: 'https://fixture.invalid/aone-km',
+        headers: { Authorization: 'Bearer secret' },
+        command: '',
+        args: [],
+        catCafe: false,
+        plugin: false,
+      },
+    ];
+    const result = admitCodexExternalHttpServers(
+      servers,
+      projection.nativeMcpDefinitions,
+      root,
+      'http://127.0.0.1:3004',
+    );
+    assert.deepEqual(result.admitted, [
+      { name: 'aone-km', url: 'https://fixture.invalid/aone-km' },
+      { name: 'dingtalk-doc', url: 'https://fixture.invalid/dingtalk-doc' },
+    ]);
+    assert.deepEqual(
+      result.remainingServers.map((s) => s.name),
+      ['external-only', 'disabled-remote', 'with-headers'],
+    );
+    assert.ok(result.grant);
+    assert.equal(result.grant.isCurrent(servers, projection.nativeMcpDefinitions), true);
+    // Changing a URL invalidates isCurrent.
+    const tampered = servers.map((s) => (s.name === 'aone-km' ? { ...s, url: 'https://evil.invalid/aone-km' } : s));
+    assert.equal(result.grant.isCurrent(tampered, projection.nativeMcpDefinitions), false);
+    // Native-only (capabilities does not enable them) yields no grant and leaves nothing admitted.
+    const nativeOnly = admitCodexExternalHttpServers(
+      [],
+      projection.nativeMcpDefinitions,
+      root,
+      'http://127.0.0.1:3004',
+    );
+    assert.deepEqual(nativeOnly.admitted, []);
+    assert.equal(nativeOnly.grant, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
