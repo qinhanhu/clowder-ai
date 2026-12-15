@@ -232,13 +232,15 @@ export async function planOrdinaryCodexProcess(
   const assertLegacyCurrent = async () => {
     if (!legacyProjection && !externalHttpGrant) return;
     const catId = scope.execution.catId;
-    if (!ordinaryCodexRole(catId)) rejected('ordinary Codex role is no longer active');
     const current = await captureNativeMemberMcp(catId, cwd, mcp?.globalPolicy);
+    if (!current.available || !current.resolved) rejected('ordinary Codex MCP scope is no longer available');
     if (legacyProjection) {
       const currentLegacy = current.servers.find((server) => server.enabled && server.name === 'node_repl');
       if (!currentLegacy || !(await legacyProjection.isCurrent(currentLegacy)))
         rejected('the approved legacy Node REPL configuration changed before launch');
     }
+    const currentRole = ordinaryCodexRole(catId);
+    if (!currentRole || currentRole.mcpSupport === false) rejected('ordinary Codex MCP role is no longer active');
     if (externalHttpGrant) {
       const currentProjection = readCodexLaunchProjection(profile.credentialHome, cwd, [], {
         nativeHome: inherited.HOME,
@@ -329,6 +331,8 @@ export async function planOrdinaryCodexProcess(
     ...((Object.keys(servers).length || nativeMcp) && {
       memberMcp: {
         servers,
+        ...(mcpPolicy.length &&
+          callback?.CAT_CAFE_API_URL && { gatewayOrigin: new URL(callback.CAT_CAFE_API_URL).origin }),
         shellExclusions: shellEnvironmentExclusions,
         nativeMcp,
         legacy: legacyProjection?.recipe,

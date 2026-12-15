@@ -2,8 +2,14 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'smol-toml';
-import { isValidExternalHttpsServerName, normalizeExternalHttpsUrl } from './codex-external-http-mcp-admission.js';
+import {
+  isExternalToolRules,
+  isValidExternalHttpsServerName,
+  type NativeExternalHttpDefinition,
+  normalizeExternalHttpsUrl,
+} from './codex-external-http-mcp-admission.js';
 import { codexProjectConfigDirectories } from './codex-project-config-projection.js';
 
 export function codexConfigRecord(value: unknown): Record<string, unknown> {
@@ -184,12 +190,11 @@ export function readCodexLaunchProjection(
   hasConfiguredMcp: boolean;
   nativeMcpDefinitionDigest: string;
   nativeMcpServerNames: readonly string[];
-  nativeMcpDefinitions: readonly {
-    name: string;
+  nativeMcpDefinitions: readonly (NativeExternalHttpDefinition & {
     digest: string;
     commandAndArgsOnly: boolean;
     verifiedDesktopNodeRepl?: boolean;
-  }[];
+  })[];
   shellEnvironmentExclusions: readonly string[];
 } {
   const nativeHome = options.nativeHome ?? process.env.HOME ?? homedir();
@@ -342,9 +347,15 @@ export function readCodexLaunchProjection(
         Object.keys(server).every((key) => allowedNodeReplKeys.has(key)) &&
         (server.env === undefined ||
           (Boolean(serverEnv) && Object.values(serverEnv!).every((val) => typeof val === 'string')));
-      const allowedExternalHttpKeys = new Set(['url', 'enabled', 'startup_timeout_sec', 'tool_timeout_sec']);
+      // A project, profile or CLI layer cannot register a direct server or change the user's rules.
+      const userServer = codexConfigRecord(codexConfigRecord(user.mcp_servers)[name]);
+      const allowedExternalHttpKeys = new Set(['url', 'enabled', 'startup_timeout_sec', 'tool_timeout_sec', 'tools']);
       const normalizedExternalHttpsUrl =
-        isValidExternalHttpsServerName(name) && Object.keys(server).every((key) => allowedExternalHttpKeys.has(key))
+        isValidExternalHttpsServerName(name) &&
+        isDeepStrictEqual(merge({}, userServer), server) &&
+        Object.keys(server).every((key) => allowedExternalHttpKeys.has(key)) &&
+        (server.enabled === undefined || typeof server.enabled === 'boolean') &&
+        (server.tools === undefined || isExternalToolRules(server.tools))
           ? normalizeExternalHttpsUrl(server.url)
           : undefined;
       return {
@@ -359,6 +370,7 @@ export function readCodexLaunchProjection(
         ...(normalizedExternalHttpsUrl
           ? {
               externalHttpsUrl: normalizedExternalHttpsUrl,
+              ...(isExternalToolRules(server.tools) ? { externalToolRules: server.tools } : {}),
               ...(server.enabled === false ? { nativeDisabled: true as const } : {}),
             }
           : {}),

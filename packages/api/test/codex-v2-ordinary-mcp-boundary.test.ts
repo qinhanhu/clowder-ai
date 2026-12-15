@@ -406,6 +406,10 @@ test('projects verified native external HTTPS MCPs and admits only exact dual-bo
         '[mcp_servers.aone-km]',
         'url = "https://fixture.invalid/aone-km"',
         'startup_timeout_sec = 30',
+        '[mcp_servers.aone-km.tools.read_fixture]',
+        'approval_mode = "approve"',
+        '[mcp_servers.with-headers]',
+        'url = "https://fixture.invalid/aone-km"',
         '',
         '[mcp_servers.dingtalk-doc]',
         'url = "https://fixture.invalid/dingtalk-doc"',
@@ -430,12 +434,14 @@ test('projects verified native external HTTPS MCPs and admits only exact dual-bo
     const byName = new Map(projection.nativeMcpDefinitions.map((def) => [def.name, def]));
     assert.equal(byName.get('aone-km')?.externalHttpsUrl, 'https://fixture.invalid/aone-km');
     assert.equal(byName.get('aone-km')?.nativeDisabled, undefined);
+    assert.equal(byName.get('aone-km')?.externalToolRules?.read_fixture.approval_mode, 'approve');
     assert.equal(byName.get('dingtalk-doc')?.externalHttpsUrl, 'https://fixture.invalid/dingtalk-doc');
     assert.equal(byName.get('disabled-remote')?.externalHttpsUrl, 'https://fixture.invalid/disabled');
     assert.equal(byName.get('disabled-remote')?.nativeDisabled, true);
     assert.equal(byName.get('insecure-http')?.externalHttpsUrl, undefined);
     assert.equal(byName.get('loopback-sneak')?.externalHttpsUrl, undefined);
     assert.equal(byName.get('bearer-remote')?.externalHttpsUrl, undefined);
+    assert.equal(byName.get('with-headers')?.externalHttpsUrl, 'https://fixture.invalid/aone-km');
 
     const servers = [
       {
@@ -524,7 +530,60 @@ test('projects verified native external HTTPS MCPs and admits only exact dual-bo
     );
     assert.deepEqual(nativeOnly.admitted, []);
     assert.equal(nativeOnly.grant, undefined);
+    const off = servers.map((s) => (s.name === 'aone-km' ? { ...s, enabled: false } : s));
+    assert.equal(result.grant.isCurrent(off, projection.nativeMcpDefinitions), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('external direct admission requires the actual user config and an unmodified effective tool policy', async (t) => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const { readCodexLaunchProjection } = await import('../src/config/codex-launch-config.js');
+  const root = await mkdtemp(join(tmpdir(), 'codex-user-http-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cred = join(root, 'cred');
+  const project = join(root, '.codex');
+  await mkdir(cred);
+  await mkdir(project);
+  const url = 'https://fixture.invalid/docs';
+  const table = '[mcp_servers.docs]\nurl="' + url + '"\n';
+  async function projectUrl(user: string, overlay: string) {
+    await writeFile(
+      join(cred, 'config.toml'),
+      '[projects.' + JSON.stringify(root) + ']\ntrust_level="trusted"\n' + user,
+    );
+    await writeFile(join(project, 'config.toml'), overlay);
+    const defs = readCodexLaunchProjection(cred, root, [], { nativeHome: root }).nativeMcpDefinitions;
+    assert.equal(defs[0]?.name, 'docs');
+    return defs[0].externalHttpsUrl;
+  }
+  assert.equal(await projectUrl(table, ''), url);
+  assert.equal(await projectUrl('', table), undefined);
+  assert.equal(await projectUrl(table, table.replace('/docs', '/changed')), undefined);
+  assert.equal(await projectUrl(table, '[mcp_servers.docs.tools.read]\napproval_mode="approve"'), undefined);
+  for (const extra of ['approval_mode="auto"', 'approval_mode="approve"\nsecret="fixture"', 'approval_mode=4'])
+    assert.equal(await projectUrl(table + '[mcp_servers.docs.tools.read]\n' + extra, ''), undefined);
+  assert.equal(await projectUrl(table + 'enabled=false\n', table + 'enabled=true\n'), undefined);
+});
+
+test('external MCP blocks URL credentials and local addresses before building consent or disabled recipes', async () => {
+  const { normalizeExternalHttpsUrl, isValidExternalHttpsServerName } = await import(
+    '../src/config/codex-external-http-mcp-admission.js'
+  );
+  for (const address of [
+    '127.0.0.2',
+    'localhost.',
+    'dev.localhost.',
+    '[::ffff:127.0.0.1]',
+    '[::ffff:0.0.0.0]',
+    'user@fixture.invalid',
+    'fixture.invalid/path?token=fixture',
+    'fixture.invalid/path#secret',
+  ]) {
+    assert.equal(normalizeExternalHttpsUrl('https://' + address), undefined, address);
+  }
+  assert.equal(normalizeExternalHttpsUrl('https://host.invalid./mcp', 'https://host.invalid'), undefined);
+  assert.equal(isValidExternalHttpsServerName('__proto__'), false);
+  assert.equal(normalizeExternalHttpsUrl('https://Tools.Example.invalid:443/api'), 'https://tools.example.invalid/api');
 });

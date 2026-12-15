@@ -174,7 +174,13 @@ async function openOAuthSession(
           nativeScope?.ordinary.interactionPort ? 'interactive' : 'unavailable',
         )
       : params.instructions);
-  const serverNames = livePlan?.liveMcpServers ?? processPlan?.mcpPolicy.map(({ name }) => name);
+  const serverNames =
+    livePlan?.liveMcpServers ??
+    (processPlan && [
+      ...processPlan.mcpPolicy.map(({ name }) => name),
+      ...(ordinaryPlan?.nativeMcp?.legacy ? ['node_repl'] : []),
+      ...(ordinaryPlan?.nativeMcp?.externalHttp?.map(({ name }) => name) ?? []),
+    ]);
   signal.throwIfAborted();
   const observationEnabled =
     !background &&
@@ -191,7 +197,6 @@ async function openOAuthSession(
         : undefined,
     async launch(lifetime) {
       await context.nativeLaunch?.assertSessionBindingCurrent?.();
-      await ordinaryPlan?.assertLegacyCurrent();
       const current = await readCodexOAuthLaunch(context, job, params.model, ordinary);
       if (current.mode !== launch.mode || current.scope.key !== scope.key)
         rejected('managed OAuth execution scope changed');
@@ -231,6 +236,8 @@ async function openOAuthSession(
         async assertCurrent() {
           if (windowsProviderHostScopeFor(sessionId) !== job) rejected('native process execution changed');
           await context.nativeLaunch?.assertSessionBindingCurrent?.();
+          // The gate calls this again after preparing the process, immediately before launch.
+          await ordinaryPlan?.assertLegacyCurrent();
         },
       });
       return process;

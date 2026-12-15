@@ -3,6 +3,9 @@ import type { McpServerDescriptor } from '@cat-cafe/shared';
 
 const EXTERNAL_NAME_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const RESERVED_NAMES = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
   'cat-cafe',
   'codex_app',
   'codex_apps',
@@ -17,6 +20,24 @@ export interface NativeExternalHttpDefinition {
   readonly name: string;
   readonly externalHttpsUrl?: string;
   readonly nativeDisabled?: true;
+  readonly externalToolRules?: Readonly<Record<string, { approval_mode: 'approve' | 'prompt' }>>;
+}
+
+export function isExternalToolRules(
+  value: unknown,
+): value is NonNullable<NativeExternalHttpDefinition['externalToolRules']> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.entries(value).every(
+    ([name, rule]) =>
+      EXTERNAL_NAME_PATTERN.test(name) &&
+      !Object.hasOwn(Object.prototype, name) &&
+      rule &&
+      typeof rule === 'object' &&
+      !Array.isArray(rule) &&
+      Object.keys(rule).length === 1 &&
+      Object.hasOwn(rule, 'approval_mode') &&
+      (rule.approval_mode === 'approve' || rule.approval_mode === 'prompt'),
+  );
 }
 
 export interface AdmittedExternalHttpServer {
@@ -35,12 +56,12 @@ export function isValidExternalHttpsServerName(name: string): boolean {
 
 /**
  * Normalize and validate an external HTTPS MCP endpoint.
- * Rejects non-HTTPS, credentials, fragments, loopback/unspecified hosts, and the Host API origin.
+ * Only endpoints safe to put on the consent card and native argv are eligible.
  */
 export function normalizeExternalHttpsUrl(raw: unknown, forbiddenOrigin?: string): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
-  if (!trimmed) return undefined;
+  if (!/^https:\/\/[^/@?#\\]+(?:\/|$)/i.test(trimmed) || /[\s\\?#]/u.test(trimmed)) return undefined;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -48,13 +69,23 @@ export function normalizeExternalHttpsUrl(raw: unknown, forbiddenOrigin?: string
     return undefined;
   }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) return undefined;
-  const host = parsed.hostname.toLowerCase();
-  if (!host || LOOPBACK_HOSTS.has(host) || host.endsWith('.localhost')) return undefined;
+  const host = parsed.hostname.replace(/\.+$/, '');
+  if (
+    !host ||
+    LOOPBACK_HOSTS.has(host) ||
+    host.endsWith('.localhost') ||
+    /^127\.\d+\.\d+\.\d+$/.test(host) ||
+    /^\[::(?:ffff:)?(?:7f[0-9a-f]{2}:[0-9a-f]+|0:0|0)\]$/u.test(host)
+  )
+    return undefined;
+  parsed.hostname = host;
   if (forbiddenOrigin) {
     try {
-      if (parsed.origin === new URL(forbiddenOrigin).origin) return undefined;
+      const origin = new URL(forbiddenOrigin);
+      origin.hostname = origin.hostname.replace(/\.+$/, '');
+      if (parsed.origin === origin.origin) return undefined;
     } catch {
-      // Ignore invalid forbiddenOrigin; loopback check still holds.
+      return undefined;
     }
   }
   return parsed.href;
