@@ -1,13 +1,14 @@
 import './helpers/setup-cat-registry.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { catRegistry, createCatId } from '@cat-cafe/shared';
 import { finalizeCodexAccountEnvironment } from '../src/config/codex-account-environment.js';
 import { resolveCodexAccountLaunch } from '../src/config/codex-account-launch.js';
 import { codexExecutionAccountSnapshot } from '../src/config/codex-execution-account.js';
+import { codexNativeConfigPaths } from '../src/config/codex-launch-config.js';
 import { codexManagedLaunchArgs } from '../src/config/codex-managed-launch.js';
 import { assertCodexSharedStateRoots } from '../src/config/codex-shared-state.js';
 import { readCodexV2OAuthScope } from '../src/config/native-accounts/codex-managed-app-server-scope.js';
@@ -75,13 +76,21 @@ test('the official managed App Server grant keeps the frozen account owner acros
       clearEvidence() {},
     };
     process.env.CAT_CAFE_CONFIG_ROOT = f.external;
-    const admitted = await readCodexV2OAuthScope(context, model, job);
-    assert.equal(admitted.cwd, f.external);
-    assert.equal(admitted.env.CODEX_HOME, f.layout.credentialHome);
-    assert.equal(admitted.env.CODEX_SQLITE_HOME, f.state);
-    assert.equal(admitted.env.CODEX_CAT_ACCOUNT_OWNER_ROOT, f.owner);
-    assert.equal(admitted.env.CODEX_CAT_EXPECTED_USER_ID, f.identity.userId);
-    assert.ok((await signedCodexAppServerArgs(t, admitted)).includes('cli_auth_credentials_store="file"'));
+    assert.equal(context.nativeLaunch?.projectRoot, f.owner);
+    assert.equal(context.nativeLaunch?.workingDirectory, f.external);
+    const paths = codexNativeConfigPaths(f.layout.credentialHome);
+    if (existsSync(paths.managedPath) || existsSync(paths.requirementsPath)) {
+      // The managed carrier must honor machine policy even for the correct owner.
+      await assert.rejects(readCodexV2OAuthScope(context, model, job), /^Error: codex_managed_policy_unsupported$/);
+    } else {
+      const admitted = await readCodexV2OAuthScope(context, model, job);
+      assert.equal(admitted.cwd, f.external);
+      assert.equal(admitted.env.CODEX_HOME, f.layout.credentialHome);
+      assert.equal(admitted.env.CODEX_SQLITE_HOME, f.state);
+      assert.equal(admitted.env.CODEX_CAT_ACCOUNT_OWNER_ROOT, f.owner);
+      assert.equal(admitted.env.CODEX_CAT_EXPECTED_USER_ID, f.identity.userId);
+      assert.ok((await signedCodexAppServerArgs(t, admitted)).includes('cli_auth_credentials_store="file"'));
+    }
     await assert.rejects(
       readCodexV2OAuthScope(
         {

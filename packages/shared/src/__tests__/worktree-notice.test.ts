@@ -14,7 +14,7 @@ const base = {
   sourceRef: 'task:work:original',
 };
 describe('worktree notice presentation facts', () => {
-  it('keeps each outcome distinct and preserves exact recovery coordinates in text and metadata', () => {
+  it('keeps recovery metadata and directs quarantined checkouts to the owner-only recovery flow', () => {
     for (const kind of WORKTREE_NOTICE_KINDS) {
       const note = worktreeNoticeSchema.parse({
         ...base,
@@ -25,7 +25,14 @@ describe('worktree notice presentation facts', () => {
       const text = formatWorktreeNotice(note);
       expect(text).not.toContain(`：${kind}`);
       expect(text).toContain(note.path);
-      expect(text).toContain(note.restore);
+      expect(text).toContain(note.archivePath);
+      if (kind === 'merged-quarantined') {
+        expect(text).toContain('原账号');
+        expect(text).toContain('存储治理插件的工位隔离清单');
+        expect(text).not.toContain(note.restore);
+      } else {
+        expect(text).toContain(note.restore);
+      }
       expect(readWorktreeNotice(note, text)).toEqual(note);
     }
   });

@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 import { validateCodexOAuthConfig, validateCodexOwnedProvider } from '../src/config/codex-account-environment.js';
 import { withoutUnreviewedCodexEnvironment } from '../src/config/codex-env-namespace.js';
-import { assertCodexManagedPlatformSupport } from '../src/config/codex-managed-support.js';
+import { requiresOnlyCodexHooks } from '../src/config/codex-launch-config.js';
+import { assertCodexManagedPlatformSupport, assertOrdinaryCodexPolicies } from '../src/config/codex-managed-support.js';
 import {
   admitCodexNativeCapability,
   codexCompatVerdictPath,
@@ -315,12 +316,29 @@ for (const capability of ['managed_accounts', 'readonly_sandbox'] as const)
     );
   });
 
-test('the installed Codex is admitted for managed accounts on this machine', native, async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'codex-native-admit-')));
-  process.env.CAT_CAFE_DATA_DIR = join(root, 'data');
-  try {
-    await assertCodexManagedPlatformSupport(join(root, 'home'));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+test(
+  'installed Codex respects the separate macOS admission rules for native and managed accounts',
+  native,
+  async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'codex-native-admit-')));
+    process.env.CAT_CAFE_DATA_DIR = join(root, 'data');
+    try {
+      const home = join(root, 'home');
+      const managedConfig = existsSync('/etc/codex/managed_config.toml');
+      const requirements = '/etc/codex/requirements.toml';
+      // The CLI probes above measure capability independently from administrator policy.
+      if (managedConfig || existsSync(requirements)) {
+        await assert.rejects(assertCodexManagedPlatformSupport(home), /^Error: codex_managed_policy_unsupported$/);
+        if (!managedConfig && requiresOnlyCodexHooks(requirements)) {
+          assert.doesNotThrow(() => assertOrdinaryCodexPolicies(home));
+        } else {
+          assert.throws(() => assertOrdinaryCodexPolicies(home), /^Error: codex_managed_policy_unsupported$/);
+        }
+      } else {
+        await assertCodexManagedPlatformSupport(home);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
