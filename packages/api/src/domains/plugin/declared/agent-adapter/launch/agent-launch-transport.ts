@@ -1045,6 +1045,7 @@ export function createAgentLaunchTransport({
                     home: profileHome,
                     runHome,
                     accountHome: directory,
+                    fileAccount: context.nativeFileAccount?.storage === 'cli_file' && context.action === 'startTurn',
                     conversationId:
                       profileLease.scope !== 'profile' && context.action === 'startTurn'
                         ? context.nativeSessionId

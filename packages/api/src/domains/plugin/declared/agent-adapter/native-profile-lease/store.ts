@@ -33,6 +33,7 @@ export interface ProfileTurnOwner {
 }
 
 export interface NativeProfileTurnScope {
+  readonly fileAccount?: boolean;
   readonly conversationId?: string;
   readonly runHome?: string;
   readonly preparation?: boolean;
