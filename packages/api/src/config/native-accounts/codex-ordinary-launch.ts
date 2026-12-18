@@ -383,7 +383,7 @@ export async function planOrdinaryCodexProcess(
     mcpPolicy,
     assertLegacyCurrent,
     credentials,
-    secretEnvironment: legacyProjection && Object.keys(legacyProjection.env),
+    secretEnvironment: legacyProjection?.secretEnvironment,
   };
 }
 

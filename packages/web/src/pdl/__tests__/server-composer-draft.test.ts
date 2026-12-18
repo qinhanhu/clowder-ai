@@ -47,6 +47,77 @@ function mount(draft: ComposerDraft, threadId = 't1') {
   return { hook, restore, state };
 }
 
+it('live peer updates a mounted composer and clears it without echo writes', async () => {
+  let revision = 0;
+  let text = '';
+  vi.mocked(apiFetch).mockImplementation(async () => Response.json({ draft: text ? { text } : null, revision }));
+  const { state } = mount({ text: '', images: [], contexts: [] });
+  await flushed(80);
+  revision = 1;
+  text = 'SYNTHETIC-PEER';
+  await flushed(2450);
+  expect(state.draft.text).toBe(text);
+  revision = 2;
+  text = '';
+  window.dispatchEvent(new Event('focus'));
+  await flushed(750);
+  expect(state.draft.text).toBe('');
+  expect(writes()).toEqual([]);
+});
+
+it('live peer refuses an obsolete read while a local edit or IME is active', async () => {
+  let finish: (r: Response) => void = () => {};
+  vi.mocked(apiFetch)
+    .mockResolvedValueOnce(Response.json({ draft: null, revision: 0 }))
+    .mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+  const { state, hook } = mount({ text: '', images: [], contexts: [] });
+  await flushed(80);
+  window.dispatchEvent(new Event('focus'));
+  await flushed();
+  expect(calls()).toHaveLength(2);
+  state.revision++;
+  state.draft = { ...state.draft, text: 'local' };
+  state.holdWrites = true;
+  hook.rerender();
+  await flushed();
+  finish(Response.json({ draft: { text: 'remote' }, revision: 2 }));
+  window.dispatchEvent(new Event('focus'));
+  await flushed(80);
+  expect(state.draft.text).toBe('local');
+  expect(writes()).toEqual([]);
+  expect(calls()).toHaveLength(2);
+});
+
+it('live peer drops a late response for the old thread', async () => {
+  let finish: (r: Response) => void = () => {};
+  vi.mocked(apiFetch)
+    .mockResolvedValueOnce(Response.json({ draft: null, revision: 0 }))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(Response.json({ draft: { text: 'other thread' }, revision: 1 }));
+  const { state, hook } = mount({ text: '', images: [], contexts: [] });
+  await flushed(80);
+  window.dispatchEvent(new Event('focus'));
+  await flushed();
+  expect(calls()).toHaveLength(2);
+  state.threadId = 't2';
+  hook.rerender();
+  await flushed(80);
+  finish(Response.json({ draft: { text: 'wrong thread' }, revision: 4 }));
+  await flushed(80);
+  expect(state.draft.text).toBe('other thread');
+  expect(writes()).toEqual([]);
+});
+
 it('shows the draft the server keeps when the conversation opens, without writing it back', async () => {
   vi.mocked(apiFetch).mockResolvedValue(
     Response.json({

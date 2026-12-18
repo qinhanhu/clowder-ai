@@ -165,3 +165,102 @@ describe('probeMcpCapability', () => {
     }
   });
 });
+
+describe('HTTP MCP probe diagnostics', () => {
+  const cap = {
+    id: 'synthetic',
+    type: 'mcp',
+    enabled: true,
+    source: 'external',
+    mcpServer: { transport: 'streamableHttp', url: 'https://demo.invalid/mcp' },
+  };
+
+  for (const [status, expected] of [
+    [401, 'HTTP 401: MCP authentication required'],
+    [403, 'HTTP 403: MCP access denied'],
+    [429, 'HTTP 429'],
+    [502, 'HTTP 502'],
+  ]) {
+    it(`exposes only a safe status for HTTP ${status}`, async (t) => {
+      const calls = [];
+      t.mock.method(globalThis, 'fetch', async (_url, init) => {
+        calls.push(JSON.parse(init.body).method);
+        return new Response('<html>synthetic-service-body</html>', {
+          status: Number(status),
+          headers: { 'www-authenticate': 'Bearer realm="synthetic-service-realm"' },
+        });
+      });
+      const result = await probeMcpCapability(cap, { projectRoot: process.cwd() });
+      assert.deepEqual(result, { connectionStatus: 'disconnected', error: expected, tools: [] });
+      assert.deepEqual(calls, ['initialize']);
+    });
+  }
+
+  it('hides JSON-RPC messages and does not infer an HTTP code from remote text', async (t) => {
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (_url, init) => {
+      const { id, method } = JSON.parse(init.body);
+      calls.push(method);
+      const error = { code: 401, message: 'HTTP 401: synthetic RPC error' };
+      return Response.json({ jsonrpc: '2.0', id, error });
+    });
+    const result = await probeMcpCapability(cap, { projectRoot: process.cwd() });
+    assert.deepEqual(result, { connectionStatus: 'disconnected', error: 'MCP HTTP probe failed', tools: [] });
+    assert.deepEqual(calls, ['initialize']);
+  });
+
+  it('distinguishes a broken network from a rejected login', async (t) => {
+    t.mock.method(globalThis, 'fetch', async () => {
+      throw new TypeError('fetch failed');
+    });
+    const result = await probeMcpCapability(cap, { projectRoot: process.cwd() });
+    assert.equal(result.error, 'fetch failed');
+  });
+
+  it('reports a timeout without returning remote content', async (t) => {
+    t.mock.method(globalThis, 'fetch', () => new Promise(() => {}));
+    const result = await probeMcpCapability(cap, { projectRoot: process.cwd(), timeoutMs: 125 });
+    assert.equal(result.connectionStatus, 'disconnected');
+    assert.match(result.error ?? '', /^Probe timeout/);
+  });
+
+  function listResponse(id, status) {
+    if (status === 401) return new Response('synthetic-service-body', { status });
+    const tools = [{ name: 'ping', inputSchema: { type: 'object' } }];
+    return Response.json({ jsonrpc: '2.0', id, result: { tools } });
+  }
+
+  for (const status of [200, 401]) {
+    it(`probes tools/list once and handles HTTP ${status} after initialization`, async (t) => {
+      const calls = [];
+      t.mock.method(globalThis, 'fetch', async (_url, init) => {
+        if (init.method === 'GET') return new Response(null, { status: 405 });
+        const { id, method, params } = JSON.parse(init.body);
+        calls.push(method);
+        if (method === 'initialize') {
+          const result = {
+            protocolVersion: params.protocolVersion,
+            serverInfo: { name: 'synthetic', version: '1.0' },
+            capabilities: { tools: {} },
+          };
+          return Response.json({ jsonrpc: '2.0', id, result });
+        }
+        if (method === 'notifications/initialized') return new Response(null, { status: 202 });
+        return listResponse(id, status);
+      });
+      const result = await probeMcpCapability(cap, { projectRoot: process.cwd() });
+      assert.deepEqual(calls, ['initialize', 'notifications/initialized', 'tools/list']);
+      if (status === 401) {
+        assert.equal(result.error, 'HTTP 401: MCP authentication required');
+        assert.equal(result.connectionStatus, 'disconnected');
+        assert.deepEqual(result.tools, []);
+      } else {
+        assert.equal(result.connectionStatus, 'connected');
+        assert.deepEqual(
+          result.tools?.map((t) => t.name),
+          ['ping'],
+        );
+      }
+    });
+  }
+});

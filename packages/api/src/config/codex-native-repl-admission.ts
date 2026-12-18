@@ -81,11 +81,23 @@ export async function admitCodexNativeRepl(
     .digest('hex');
   const slots = Object.fromEntries(names.map((name, index) => [name, 'CLOWDER_NATIVE_MCP_SLOT_' + index]));
   const env = Object.fromEntries(names.map((name) => [slots[name], normalized[name]]));
+  // A literal "0" or "1" in the credential filter corrupts JSON-RPC ids and the CLI version.
+  // Only canonical, non-sensitive scalars in the verified macOS recipe are ordinary settings.
+  // Every value, including these scalars, remains covered by frozenEnvironment and isCurrent.
+  const secretEnvironment = names.flatMap((name) => {
+    const value = normalized[name];
+    const flag = name === 'BROWSER_USE_TINYSKY_ENABLED' || name === 'NODE_REPL_LAZY_TRUSTED_WORKER';
+    const timeout = name === 'NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS';
+    if (mac && flag && (value === '0' || value === '1')) return [];
+    if (mac && timeout && /^[1-9][0-9]{3,4}$/.test(value) && Number(value) <= 60_000) return [];
+    return [slots[name]];
+  });
   const { command, binaryDigest } = program;
   const captured = JSON.stringify(server);
   return {
     recipe: { command, cwd, helper, slots },
     env,
+    secretEnvironment,
     fingerprint: createHash('sha256')
       .update(
         JSON.stringify([

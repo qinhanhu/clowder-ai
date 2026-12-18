@@ -309,6 +309,29 @@ test(
     assert.deepEqual(server.env_vars, projected.shell_environment_policy.exclude);
     assert.deepEqual(workerEnv, Object.fromEntries(keys.map((key) => [server.args[2] + key, env[key]])));
     assert.doesNotMatch(JSON.stringify(projected), /private-fixture-/);
+    const scalarFixture = {
+      ...env,
+      BROWSER_USE_TINYSKY_ENABLED: '1',
+      NODE_REPL_LAZY_TRUSTED_WORKER: '0',
+      NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS: '9000',
+    };
+    const tuned = await admit(scalarFixture);
+    const protectedValues = tuned.secretEnvironment.map((slot) => tuned.env[slot]);
+    assert.equal(protectedValues.length, keys.length - 3);
+    assert.ok(protectedValues.includes(env.CODEX_HOME));
+    for (const scalar of ['0', '1', '9000']) assert.ok(!protectedValues.includes(scalar));
+    assert.deepEqual(Object.values(tuned.env).sort(), Object.values(scalarFixture).sort());
+    const changed = { ...scalarFixture, NODE_REPL_LAZY_TRUSTED_WORKER: '1' };
+    assert.notEqual((await admit(changed)).fingerprint, tuned.fingerprint);
+    assert.equal(await tuned.isCurrent({ ...source, env: changed }), false);
+    for (const [key, value] of [
+      ['BROWSER_USE_TINYSKY_ENABLED', 'unexpected'],
+      ['NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS', '60001'],
+      ['CODEX_HOME', '1'],
+    ]) {
+      const input = await admit({ ...scalarFixture, [key]: value });
+      assert.ok(input.secretEnvironment.includes(input.recipe.slots[key]));
+    }
     const { CODEX_HOME, ...missing } = env;
     for (const invalid of [missing, { ...env, codex_home: CODEX_HOME }, { ...missing, EXTRA: CODEX_HOME }]) {
       await assert.rejects(admit(invalid), /environment/);

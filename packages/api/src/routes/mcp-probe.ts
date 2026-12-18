@@ -9,7 +9,7 @@ import type { CapabilityEntry, McpToolInfo } from '@cat-cafe/shared';
 import type { StdioClientTransport, StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { resolvePencilCommand } from '../config/capabilities/capability-orchestrator.js';
 import { resolveEnvReferences } from '../utils/env-references.js';
-import { loadMcpClient, loadMcpHttp, loadMcpStdio } from '../utils/lazy-mcp-sdk.js';
+import { loadMcpClient, loadMcpHttp, loadMcpStdio, loadMcpTypes } from '../utils/lazy-mcp-sdk.js';
 
 export interface McpProbeResult {
   connectionStatus: 'connected' | 'disconnected' | 'unknown';
@@ -74,9 +74,11 @@ function pipxInvokesRun(args: string[]): boolean {
   return args[index] === 'run';
 }
 
+class ProbeTimeoutError extends Error {}
+
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Probe timeout after ${timeoutMs}ms`)), timeoutMs);
+    const timer = setTimeout(() => reject(new ProbeTimeoutError(`Probe timeout after ${timeoutMs}ms`)), timeoutMs);
     promise.then(
       (value) => {
         clearTimeout(timer);
@@ -181,8 +183,36 @@ export async function probeMcpCapability(
     return await probeStdioMcp(capability, options);
   } catch (err) {
     // SDK initialization can now fail at first use rather than route import time.
+    if (isHttp) return httpFailure(err instanceof ProbeTimeoutError ? 'Probe timeout' : 'MCP HTTP probe failed');
     return { connectionStatus: 'disconnected', tools: [], error: (err as Error).message };
   }
+}
+
+function httpFailure(error: string): McpProbeResult {
+  return { connectionStatus: 'disconnected', tools: [], error };
+}
+
+function httpStatusFailure(status?: number): McpProbeResult {
+  if (status === 401) return httpFailure('HTTP 401: MCP authentication required');
+  if (status === 403) return httpFailure('HTTP 403: MCP access denied');
+  if (status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599) {
+    return httpFailure(`HTTP ${status}`);
+  }
+  return httpFailure('MCP HTTP probe failed');
+}
+
+function httpProbeError(
+  err: unknown,
+  { StreamableHTTPError }: Awaited<ReturnType<typeof loadMcpHttp>>,
+  { McpError, ErrorCode }: Awaited<ReturnType<typeof loadMcpTypes>>,
+): McpProbeResult {
+  // The SDK embeds the remote body in its message. Only expose typed status codes and local diagnostics.
+  if (err instanceof StreamableHTTPError) return httpStatusFailure(err.code);
+  if (err instanceof ProbeTimeoutError || (err instanceof McpError && err.code === ErrorCode.RequestTimeout)) {
+    return httpFailure('Probe timeout');
+  }
+  if (err instanceof TypeError && err.message === 'fetch failed') return httpFailure('fetch failed');
+  return httpFailure('MCP HTTP probe failed');
 }
 
 async function probeHttpMcp(capability: CapabilityEntry, options: { timeoutMs?: number }): Promise<McpProbeResult> {
@@ -202,17 +232,17 @@ async function probeHttpMcp(capability: CapabilityEntry, options: { timeoutMs?: 
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_PROBE_TIMEOUT_MS;
   const deadlineMs = Date.now() + timeoutMs;
-  const [{ Client }, { StreamableHTTPClientTransport }] = await withTimeout(
-    Promise.all([loadMcpClient(), loadMcpHttp()]),
+  const [{ Client }, http, types] = await withTimeout(
+    Promise.all([loadMcpClient(), loadMcpHttp(), loadMcpTypes()]),
     remainingTimeout(deadlineMs),
   );
-  if (Date.now() >= deadlineMs) throw new Error(`Probe timeout after ${timeoutMs}ms`);
+  if (Date.now() >= deadlineMs) return httpFailure('Probe timeout');
   const requestInit: RequestInit = {};
   if (capability.mcpServer?.headers && Object.keys(capability.mcpServer.headers).length > 0) {
     requestInit.headers = resolveEnvReferences(capability.mcpServer.headers);
   }
 
-  const transport = new StreamableHTTPClientTransport(parsed, { requestInit });
+  const transport = new http.StreamableHTTPClientTransport(parsed, { requestInit });
   const client = new Client({ name: 'cat-cafe-capability-probe', version: '0.1.0' }, { capabilities: {} });
 
   try {
@@ -225,7 +255,7 @@ async function probeHttpMcp(capability: CapabilityEntry, options: { timeoutMs?: 
       tools: normalizeTools(result.tools ?? []),
     };
   } catch (err) {
-    return { connectionStatus: 'disconnected', tools: [], error: (err as Error).message };
+    return httpProbeError(err, http, types);
   } finally {
     await transport.close().catch(() => {});
   }

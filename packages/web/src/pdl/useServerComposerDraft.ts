@@ -278,6 +278,71 @@ export function useServerComposerDraft(input: {
     const timer = setTimeout(() => flush(scope, show), 600);
     return () => clearTimeout(timer);
   }, [threadId, enabled, signature, holdWrites, restoreRevision, scope]);
+  // Each Electron partition has its own storage. Re-read the owner's current revision
+  // on focus and while visible. Never replace an uncommitted edit or a pending send.
+  useEffect(() => {
+    if (!enabled || !session.ownerUserId) return;
+    let active = true;
+    let reading = false;
+    const current = () =>
+      active && currentSession(scope) && latest.current.threadId === threadId && latest.current.enabled;
+    const refresh = async () => {
+      if (reading || document.hidden || !current()) return;
+      const known = scope.known.get(threadId);
+      if (!known) return;
+      const revision = latest.current.revision;
+      const idle = () =>
+        current() &&
+        shown.current === threadId &&
+        !latest.current.holdWrites &&
+        !scope.sends.has(threadId) &&
+        scope.pending?.threadId !== threadId &&
+        !writing.has(editKey(scope, threadId)) &&
+        !readEdit(scope, threadId) &&
+        scope.known.get(threadId) === known &&
+        latest.current.revision === revision &&
+        (known.afterSend ? isEmpty(latest.current.draft) : JSON.stringify(latest.current.draft) === known.signature);
+      if (!idle()) return;
+      reading = true;
+      try {
+        const body = await readSaved(scope, threadId, true);
+        if (!body || !Number.isSafeInteger(body.revision) || body.revision <= known.revision || !idle()) return;
+        const saved = fromSaved(body.draft);
+        const next = { revision: body.revision, signature: JSON.stringify(saved) };
+        // Files need an asynchronous merge on open. Do not swap a live file selection in the background.
+        if (saved.images.length || latest.current.draft.images.length) return;
+        scope.known.set(threadId, next);
+        if (next.signature === JSON.stringify(latest.current.draft)) return;
+        shown.current = null;
+        const valid = () => current() && scope.known.get(threadId) === next;
+        try {
+          await latest.current.restore(saved, valid);
+        } catch {
+          if (valid()) scope.known.set(threadId, known);
+          return;
+        } finally {
+          if (current() && scope.known.get(threadId) === known) shown.current = threadId;
+        }
+        if (valid()) {
+          shown.current = threadId;
+          setRestoreRevision((value) => value + 1);
+        }
+      } catch {
+        // A failed read leaves the local draft alone. Retry on the next visible tick.
+      } finally {
+        reading = false;
+      }
+    };
+    const timer = window.setInterval(refresh, 2000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [threadId, enabled, scope, session.ownerUserId]);
   useEffect(() => () => flush(scope, show), [threadId, scope]);
   useEffect(() => {
     const leave = () => flush(scope, show, true);
