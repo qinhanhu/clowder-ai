@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { canShareFileAccountStartup } from '../../../../../config/native-accounts/file-account-startup.js';
 import {
   readUnixProcessSnapshot,
   resolveCatCafeDataRoot,
@@ -7,6 +8,7 @@ import {
   type UnixProcessIdentity,
 } from '../../../../../utils/cli-process-ownership.js';
 import { currentWindowsApiJob, type WindowsJobOwnerRecord } from '../../../../../utils/windows-job-owner.js';
+import { type Reader, releaseStartupReader, startupReaders, writeStartupReaders } from './startup-readers.js';
 import {
   isNativeTurnRetiredFromSnapshot,
   NativeProfileBusyError,
@@ -85,12 +87,18 @@ export async function acquireNativeProfileTurnAsync(
         }
       : {}),
   };
+  let shared = false;
   try {
     const previous = db.prepare(`SELECT token, owner FROM ${table} WHERE ${key} = ?`).get(value) as
       | { token: string; owner: string }
       | undefined;
     if (previous && scope.requireUnowned) throw new NativeProfileBusyError('Native profile already has an owner');
-    const owner = previous ? parseNativeTurnOwner(previous.owner, home, layout) : undefined;
+    const readers = previous && !scope.conversationId ? startupReaders(previous, home, layout) : undefined;
+    const live: Reader[] = [];
+    for (const reader of readers ?? []) {
+      if (!(await isRetired(reader.owner, home, layout))) live.push(reader);
+    }
+    const owner = previous && !readers ? parseNativeTurnOwner(previous.owner, home, layout) : undefined;
     if (owner && !(await isRetired(owner, home, layout)))
       throw new NativeProfileBusyError('Another native turn still owns this conversation or preparation');
     signal?.throwIfAborted();
@@ -101,6 +109,19 @@ export async function acquireNativeProfileTurnAsync(
       if (current?.token !== previous?.token || current?.owner !== previous?.owner)
         throw new NativeProfileBusyError('Native profile ownership changed during process observation');
       if (owner && !owner.preparation) retireOrphanCredentials(owner.runHome ?? home, home, layout);
+      // Inspect after waiting and under the same CAS as admission. An exclusive
+      // refresh may have completed while this invocation was queued.
+      if (
+        scope.fileAccount &&
+        !scope.conversationId &&
+        !scope.trackWindowsCarrierJobs &&
+        canShareFileAccountStartup(home)
+      ) {
+        writeStartupReaders(db, [...live, { token, owner: next }]);
+        shared = true;
+        return;
+      }
+      if (live.length) throw new NativeProfileBusyError('Native account startup readers still active');
       db.prepare(`INSERT INTO ${table} (${key}, token, owner) VALUES (?, ?, ?)
         ON CONFLICT(${key}) DO UPDATE SET token = excluded.token, owner = excluded.owner`).run(
         value,
@@ -120,7 +141,8 @@ export async function acquireNativeProfileTurnAsync(
       try {
         for (;;) {
           try {
-            db.prepare(`DELETE FROM ${table} WHERE ${key} = ? AND token = ?`).run(value, token);
+            if (shared) releaseStartupReader(db, home, layout, token);
+            else db.prepare(`DELETE FROM ${table} WHERE ${key} = ? AND token = ?`).run(value, token);
             return;
           } catch (error) {
             if (!sqliteBusy(error) || Date.now() >= deadline) throw error;
@@ -188,6 +210,7 @@ export async function acquireNativeProcessLease({
   home,
   runHome,
   accountHome,
+  fileAccount,
   conversationId,
   invocationId,
   layout,
@@ -196,6 +219,7 @@ export async function acquireNativeProcessLease({
   home: string;
   runHome: string;
   accountHome?: string;
+  fileAccount?: boolean;
   conversationId?: string;
   invocationId?: string;
   layout: NativeProfileLeaseLayout;
@@ -213,7 +237,8 @@ export async function acquireNativeProcessLease({
   try {
     if (conversationId) conversation = await waitForNativeProfileLease(home, { ...scope, conversationId, runHome });
     startup.push(await waitForNativeProfileLease(home, { ...scope, runHome }));
-    if (accountHome && accountHome !== home) startup.push(await waitForNativeProfileLease(accountHome, scope));
+    if (accountHome && accountHome !== home)
+      startup.push(await waitForNativeProfileLease(accountHome, { ...scope, fileAccount }));
   } catch (error) {
     await close();
     throw error;
