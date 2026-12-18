@@ -1,0 +1,206 @@
+Keep Antigravity CLI Skills and Rules paths stable across launches.
+
+Base https://github.com/zts212653/clowder-ai-plugins at e7b08b60c5b902e145987f844654457f2bbd9334
+Apply with git apply from that checkout. Build with npm run pack:h9-agents.
+Import only the agent-agy archive and its producer entry in bundled-agent-archive-inputs.json.
+The Host test agy-native-resource-paths.test.js exercises the bundled helper.
+
+diff --git a/packages/agent-agy/npm-shrinkwrap.json b/packages/agent-agy/npm-shrinkwrap.json
+index 5f9d947..b3dd4da 100644
+--- a/packages/agent-agy/npm-shrinkwrap.json
++++ b/packages/agent-agy/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13",
++  "version": "0.2.0-alpha.13.local.1",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-agy",
+-      "version": "0.2.0-alpha.13",
++      "version": "0.2.0-alpha.13.local.1",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-agy/package.json b/packages/agent-agy/package.json
+index 0d2d927..64cf62a 100644
+--- a/packages/agent-agy/package.json
++++ b/packages/agent-agy/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13",
++  "version": "0.2.0-alpha.13.local.1",
+   "description": "Adapt native Antigravity CLI and ACP sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-agy/plugin.yaml b/packages/agent-agy/plugin.yaml
+index 0f6203e..0492d3c 100644
+--- a/packages/agent-agy/plugin.yaml
++++ b/packages/agent-agy/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-agy
+-version: 0.2.0-alpha.13
++version: 0.2.0-alpha.13.local.1
+ contractVersion: 0.4.0-candidate.2
+ name: Antigravity
+ icon:
+diff --git a/packages/agent-agy/src/native-cli/agy-native-resources.ts b/packages/agent-agy/src/native-cli/agy-native-resources.ts
+new file mode 100644
+index 0000000..61828cb
+--- /dev/null
++++ b/packages/agent-agy/src/native-cli/agy-native-resources.ts
+@@ -0,0 +1,72 @@
++import { createHash } from 'node:crypto';
++import {
++  lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync,
++} from 'node:fs';
++import { basename, join, resolve } from 'node:path';
++
++type Resources = {
++  profileHome: string;
++  runHome: string;
++  scope: readonly unknown[];
++  links: Record<string, string>;
++  rulePaths: readonly string[];
++};
++
++// The CLI includes discovered paths verbatim in its system instruction. Keep
++// exactly these two resources stable, never the HOME, MCP settings or hooks.
++export function publishNativeResources({ profileHome, runHome, scope, links, rulePaths }: Resources) {
++  const config = join(runHome, '.gemini', 'config');
++  const parent = join(profileHome, '.gemini', 'config');
++
++  function publish(kind: 'skills' | 'rules', entries: [string, string][]) {
++    const manifest = join(config, `${kind}.json`);
++    if (!entries.length) {
++      writeFileSync(manifest, '{"entries":[]}', { flag: 'wx', mode: 0o600 });
++      return;
++    }
++    const key = createHash('sha256').update(JSON.stringify([scope, kind, entries])).digest('hex');
++    const destination = join(parent, `cat-cafe-${kind}-${key}`);
++    const stage = join(runHome, `staged-${kind}`);
++    if (kind === 'rules') {
++      // Manifests are additive. Remove this run's default discovery path even
++      // when reusing a published generation, so rules aren't loaded twice.
++      renameSync(join(config, 'rules'), stage);
++    }
++    if (!lstatSync(destination, { throwIfNoEntry: false })) {
++      if (kind === 'skills') {
++        mkdirSync(stage, { mode: 0o700 });
++        for (const [name, target] of entries) {
++          symlinkSync(target, join(stage, name), process.platform === 'win32' ? 'junction' : 'dir');
++        }
++      }
++      // The private run and profile share a filesystem. A concurrent publisher
++      // can win the rename; never mutate its files or acquire an account lock.
++      try {
++        renameSync(stage, destination);
++      } catch (error) {
++        if (!lstatSync(destination, { throwIfNoEntry: false })) throw error;
++      }
++    }
++    const dir = lstatSync(destination);
++    if (!dir.isDirectory() || !privateMode(dir.mode) || readdirSync(destination).length !== entries.length) {
++      throw new Error('Invalid native resource directory');
++    }
++    for (const [name, expected] of entries) {
++      const path = join(destination, name);
++      const stat = lstatSync(path);
++      const matches = kind === 'skills'
++        ? stat.isSymbolicLink() && resolve(destination, readlinkSync(path)) === expected
++        : stat.isFile() && stat.nlink === 1 && privateMode(stat.mode) && readFileSync(path, 'utf8') === expected;
++      if (!matches) throw new Error('Native resource changed outside the host');
++    }
++    writeFileSync(manifest, JSON.stringify({ entries: [{ path: destination }] }), { flag: 'wx', mode: 0o600 });
++  }
++
++  publish('skills', Object.keys(links).sort().map((name) => [name, links[name]]));
++  publish('rules', rulePaths.map((path) => [basename(path), readFileSync(path, 'utf8')]));
++}
++
++// Windows inherits the private ACL of the host-created run directory.
++function privateMode(mode: number): boolean {
++  return process.platform === 'win32' || (mode & 0o077) === 0;
++}
+diff --git a/packages/agent-agy/src/native-cli/agy-native-skills.ts b/packages/agent-agy/src/native-cli/agy-native-skills.ts
+index 7c11fa5..706090d 100644
+--- a/packages/agent-agy/src/native-cli/agy-native-skills.ts
++++ b/packages/agent-agy/src/native-cli/agy-native-skills.ts
+@@ -78,15 +78,14 @@ function publishSkillPointer(target: string, destination: string, previous: stri
+ }
+
+ /** Project/global mounted skills remain the authority; this is only AGY's profile-local view. */
+-export function materializeAgyNativeSkills(input: {
+-  profileHome: string;
++type SkillSources = {
+   workspace: string;
+   candidates: readonly string[];
+-  /** A run owns config/skills; the account data directory must not gain a run-specific alias. */
+-  canonicalOnly?: boolean;
+   /** Also mount safe workspace-local `.agents/skills` when `--add-dir workspace` is omitted. */
+   includeWorkspaceAgentsSkills?: boolean;
+-}): string[] {
++};
++
++export function resolveAgyNativeSkills(input: SkillSources) {
+   const links: Record<string, string> = {};
+   const readableRoots: string[] = [];
+   for (const candidate of input.candidates) {
+@@ -118,6 +117,14 @@ export function materializeAgyNativeSkills(input: {
+       }
+     }
+   }
++  return { links, readableRoots: [...new Set(readableRoots)] };
++}
++
++export function materializeAgyNativeSkills(input: SkillSources & {
++  profileHome: string;
++  canonicalOnly?: boolean;
++}): string[] {
++  const { links, readableRoots } = resolveAgyNativeSkills(input);
+   // CLI 1.3.5 migrates its documented legacy skills path into config/skills
+   // on first boot. Publish at that canonical location and retain only its alias.
+   const parent = join(input.profileHome, '.gemini', 'config');
+@@ -174,7 +181,7 @@ export function materializeAgyNativeSkills(input: {
+   } else writeFileSync(receiptPath, body, { mode: 0o600, flag: 'wx' });
+   publishSkillPointer(snapshot, destination, published, emptyBootstrap);
+   if (!input.canonicalOnly) publishSkillPointer(destination, legacy, publishedAlias, emptyLegacy);
+-  return [...new Set(readableRoots)];
++  return readableRoots;
+ }
+
+ /** Retire only the previous host-published alias before concurrent views are introduced. */
+diff --git a/packages/agent-agy/src/native-helper.mjs b/packages/agent-agy/src/native-helper.mjs
+index 2047c1b..98edcdb 100644
+--- a/packages/agent-agy/src/native-helper.mjs
++++ b/packages/agent-agy/src/native-helper.mjs
+@@ -11,7 +11,8 @@ import { prepareAgyNativeKeychain } from './native-cli/agy-native-keychain.ts';
+ import { buildAgyNativePolicy, discoverAdmittedWorkspaceCustomizations, preflightAgyNativeWorkspace } from './native-cli/agy-native-policy.ts';
+ import { createAgyNativeRunProfile } from './native-cli/agy-native-run-profile.ts';
+ import { materializeAgyNativeSettings } from './native-cli/agy-native-settings.ts';
+-import { materializeAgyNativeSkills, retireAgyNativeLegacySkillAlias } from './native-cli/agy-native-skills.ts';
++import { resolveAgyNativeSkills, retireAgyNativeLegacySkillAlias } from './native-cli/agy-native-skills.ts';
++import { publishNativeResources } from './native-cli/agy-native-resources.ts';
+ import {
+   escapePowerShellSingleQuotedLiteral,
+   windowsPowerShellPath,
+@@ -174,9 +175,13 @@ async function runTurn(input, profile) {
+     throw new Error('Antigravity workspace executable configuration is not admitted');
+   installGuard(autoApprove ? { ...input, approvalBridgeFile: undefined } : input, allowWrites);
+   writeMcpConfiguration(runHome, readOnly ? undefined : input.mcpConfiguration);
+-  const skillDirectories = materializeAgyNativeSkills({
+-    profileHome: runHome, workspace, candidates: input.skillMounts, canonicalOnly: true,
+-    includeWorkspaceAgentsSkills: defaultAgent,
++  const { links, readableRoots: skillDirectories } = resolveAgyNativeSkills({
++    workspace, candidates: input.skillMounts, includeWorkspaceAgentsSkills: defaultAgent,
++  });
++  publishNativeResources({
++    profileHome, runHome, links, rulePaths: agent.rulePaths,
++    scope: [role, workspace, readOnly, policy.permissionMode, fileAccount?.directory,
++      fileAccount?.accountRevision, fileAccount?.credentialVersion],
+   });
+   const cwd = realpathSync('.');
+   await writeRecord({
