@@ -61,7 +61,7 @@ export function assertAgyCredentialHome(home: string): void {
 }
 
 /** Observes the official file only; expiry alone does not invalidate a refreshable login. */
-export function inspectAgyLogin(home: string): AgyLoginStatus {
+export function inspectAgyLogin(home: string, validAt = Date.now()): AgyLoginStatus {
   try {
     assertAgyCredentialHome(home);
     const canonicalHome = canonicalWin32Path(home);
@@ -87,7 +87,7 @@ export function inspectAgyLogin(home: string): AgyLoginStatus {
       return 'unreadable';
     const expiry = typeof parsed.token.expiry === 'string' ? Date.parse(parsed.token.expiry) : Number.NaN;
     if (!Number.isFinite(expiry)) return 'unreadable';
-    if (expiry > Date.now()) return 'ready';
+    if (expiry > validAt) return 'ready';
     return typeof parsed.token.refresh_token === 'string' && parsed.token.refresh_token
       ? 'refreshable'
       : 'not_logged_in';
