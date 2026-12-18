@@ -19,6 +19,7 @@ import {
   type PackageTreeSize,
   recordPackageStagingPhase,
 } from './package-staging-diagnostics.js';
+import { prepareStaticContent } from './static-content-preparation.js';
 import { sealStaticPackage } from './static-package-seal.js';
 import {
   ExternalPluginRuntimeError,
@@ -109,6 +110,7 @@ interface StageVerifiedPackageArchiveInput {
   readonly packageDigest: string;
   readonly tarBin: string;
   readonly signal?: AbortSignal;
+  readonly purpose?: 'static-content';
   readonly validateManifest?: PluginManifestValidator;
   readonly onLocatePhase?: (phase: PackageLocatePhase) => void;
   readonly onTreeProgress?: (size: Readonly<PackageTreeSize>) => void;
@@ -354,6 +356,9 @@ export async function stageVerifiedPackageContent(
     if (size) input.onTreeProgress?.(size);
     const admittedSnapshot = await snapshotPackageTree(partialRoot, size);
     await rename(partialRoot, readyRoot);
+    if (process.platform === 'darwin' && input.purpose === 'static-content') {
+      await prepareStaticContent(readyRoot, admittedSnapshot, input.signal);
+    }
 
     const verifyIntegrity = async () => {
       if (released) throw runtimeError('staged package was released');

@@ -174,7 +174,13 @@ export class ContentEditorPluginRuntime implements BundledPluginRuntime {
         return;
       if (!instance || !installed?.manifest || staticContentProviderContributions(installed.manifest).length === 0)
         throw new Error('unsupported static editor');
-      pkg = await this.options.packages.resolveInstalledPackage(instance.packageDigest);
+      pkg = await this.options.packages.resolveInstalledPackage(
+        instance.packageDigest,
+        undefined,
+        undefined,
+        signal,
+        'static-content',
+      );
       if (JSON.stringify(pkg.manifest) !== JSON.stringify(installed.manifest))
         throw new Error('editor package authority mismatch');
       signal.throwIfAborted();

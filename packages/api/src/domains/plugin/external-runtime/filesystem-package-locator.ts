@@ -41,12 +41,14 @@ export class FilesystemVerifiedPluginPackageLocator implements VerifiedPluginPac
     onLocatePhase?: (phase: PackageLocatePhase) => void,
     onTreeProgress?: (size: Readonly<PackageTreeSize>) => void,
     signal?: AbortSignal,
+    purpose?: 'static-content',
   ): Promise<VerifiedPluginPackage> {
     return stageVerifiedPackageArchive({
       artifactRoot: this.packageRoot(packageDigest),
       packagesRoot: this.packagesRoot,
       packageDigest,
       tarBin: this.tarBin,
+      purpose,
       ...(signal ? { signal } : {}),
       ...(onLocatePhase === undefined ? {} : { onLocatePhase }),
       ...(onTreeProgress === undefined ? {} : { onTreeProgress }),
