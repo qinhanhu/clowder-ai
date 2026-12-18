@@ -77,7 +77,7 @@ export async function resolveMemberMcp({
   const configuredNames: string[] = [];
   const managedNames: string[] = [];
   try {
-    const { config, configSourceRoot, accessScope } = readInvocationMcpConfig(
+    const { config, configSourceRoot, accessScope, copiedCodexRepl } = readInvocationMcpConfig(
       capabilityRoot,
       globalPolicy ? undefined : workingDirectory,
     );
@@ -88,7 +88,7 @@ export async function resolveMemberMcp({
       const legacyNodeRepl = config.capabilities.find((cap) => cap.id === 'node_repl' && cap.type === 'mcp');
       const legacyCodexDiscovery =
         legacyNodeRepl?.source === 'external' &&
-        legacyNodeRepl.discoveredFrom === 'codex' &&
+        (legacyNodeRepl.discoveredFrom === 'codex' || copiedCodexRepl) &&
         !legacyNodeRepl.mcpServerOverride &&
         !legacyNodeRepl.allowCrossCarrier &&
         !legacyNodeRepl.discoveredFromAliases?.length &&

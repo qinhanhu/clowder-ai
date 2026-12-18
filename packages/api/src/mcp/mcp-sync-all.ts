@@ -6,7 +6,6 @@
  * AND nested thread-derived projects.
  */
 
-import { catRegistry } from '@cat-cafe/shared';
 import { withCapabilityLock } from '../config/capabilities/capability-orchestrator.js';
 import { listAllProjectPaths } from '../config/governance/list-all-projects.js';
 import { readMcpSyncConfig } from './mcp-config-state.js';
@@ -47,9 +46,6 @@ async function syncMcpAllUnlocked(catCafeRoot: string): Promise<SyncMcpAllResult
     globalMcpEntries.filter((cap) => !(cap.globalEnabled ?? cap.enabled)).map((cap) => cap.id),
   );
 
-  // All known cat IDs (for populating blockedCats on cascade-disable)
-  const allCatIds = [...catRegistry.getAllIds()];
-
   // 2. List all projects (governance-registered + nested thread-derived)
   //    listAllProjectPaths already excludes catCafeRoot and validates paths.
   const projectPaths = await listAllProjectPaths(catCafeRoot);
@@ -60,7 +56,6 @@ async function syncMcpAllUnlocked(catCafeRoot: string): Promise<SyncMcpAllResult
       const result = await syncMcpProject(projectPath, catCafeRoot, {
         globalMcpEntries,
         cascadeDisabledMcps: globalDisabledMcps,
-        allCatIds,
       });
       projects.push({ path: projectPath, result });
       synced++;

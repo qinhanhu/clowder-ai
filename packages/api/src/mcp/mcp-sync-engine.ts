@@ -9,6 +9,12 @@
 import { createHash } from 'node:crypto';
 import type { CapabilitiesConfig, CapabilityEntry } from '@cat-cafe/shared';
 import { withCapabilityLock, writeCapabilitiesConfig } from '../config/capabilities/capability-orchestrator.js';
+import {
+  inheritedPolicy,
+  inheritedState,
+  mcpDefinition,
+  projectMcpEntry,
+} from '../config/capabilities/mcp-inheritance.js';
 import { readMcpSyncConfig } from './mcp-config-state.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -16,10 +22,8 @@ import { readMcpSyncConfig } from './mcp-config-state.js';
 export interface SyncMcpProjectOptions {
   /** Global MCP entries (pre-read by caller to avoid redundant I/O in syncAll). */
   globalMcpEntries?: CapabilityEntry[];
-  /** MCP IDs that should be cascade-disabled (blockedCats = all cats). */
+  /** MCP IDs that should be cascade-disabled (including future members). */
   cascadeDisabledMcps?: ReadonlySet<string>;
-  /** All known cat IDs — used to populate blockedCats when cascade-disabling. */
-  allCatIds?: readonly string[];
 }
 
 export interface SyncMcpProjectResult {
@@ -66,8 +70,8 @@ export function computeGlobalMcpHash(globalMcpEntries: CapabilityEntry[]): strin
   const sorted = [...globalMcpEntries].sort((a, b) => a.id.localeCompare(b.id));
   for (const entry of sorted) {
     hash.update(entry.id);
-    hash.update(canonicalJson(entry.mcpServer ?? {}));
-    hash.update(String(entry.globalEnabled ?? true));
+    hash.update(canonicalJson(mcpDefinition(entry)));
+    hash.update(canonicalJson(entry.blockedCats ?? []));
   }
   return hash.digest('hex').slice(0, 16);
 }
@@ -77,24 +81,6 @@ export function computeGlobalMcpHash(globalMcpEntries: CapabilityEntry[]): strin
 /** Extract MCP-type entries from a capabilities config. */
 export function extractMcpEntries(config: CapabilitiesConfig | null): CapabilityEntry[] {
   return config?.capabilities.filter((cap) => cap.type === 'mcp') ?? [];
-}
-
-/**
- * Build a project-level MCP entry from a global entry.
- * Copies the global mcpServer config and sets blockedCats to empty (all cats enabled).
- */
-function buildProjectEntry(globalEntry: CapabilityEntry, blockedCats: string[]): CapabilityEntry {
-  const enabled = globalEntry.globalEnabled ?? true;
-  return {
-    id: globalEntry.id,
-    type: 'mcp',
-    enabled,
-    globalEnabled: enabled,
-    source: globalEntry.source,
-    mcpServer: globalEntry.mcpServer ? { ...globalEntry.mcpServer } : undefined,
-    blockedCats,
-    ...(globalEntry.pluginId ? { pluginId: globalEntry.pluginId } : {}),
-  };
 }
 
 // ── syncMcpProject ───────────────────────────────────────────────────────────
@@ -141,63 +127,35 @@ async function syncMcpProjectUnlocked(
     if (cap.type === 'mcp') projectMcpMap.set(cap.id, cap);
   }
 
-  // 3. Cascade disabled MCP set + tracked cascade history
-  const cascadeDisabled = opts?.cascadeDisabledMcps ?? new Set<string>();
-  const allCatIds = opts?.allCatIds ?? [];
+  const inherited = inheritedPolicy(projectConfig);
   const prevCascade = new Set(projectConfig.mcpSync?.cascadeDisabledMcps ?? []);
-  const newCascadeDisabled: string[] = [];
 
   // 4. Process: add new, update changed, track skipped
   for (const [mcpId, globalEntry] of globalMcpMap) {
     const projectEntry = projectMcpMap.get(mcpId);
 
-    if (!projectEntry) {
-      // New: add to project
-      const isCascadeDisabled = cascadeDisabled.has(mcpId);
-      const blockedCats = isCascadeDisabled ? [...allCatIds] : [];
-      added.push(mcpId);
-      if (isCascadeDisabled) newCascadeDisabled.push(mcpId);
-
-      const newEntry = buildProjectEntry(globalEntry, blockedCats);
-      projectConfig.capabilities.push(newEntry);
-      continue;
-    }
-
-    // Existing: check if config changed
-    if (projectEntry.mcpServerOverride) {
-      // Has override — skip config update (drift detection will flag it)
+    if (projectEntry?.mcpServerOverride) {
       skipped.push(mcpId);
       continue;
     }
-
-    // Compare global mcpServer with project's copy
-    const globalServerJson = canonicalJson(globalEntry.mcpServer ?? {});
-    const projectServerJson = canonicalJson(projectEntry.mcpServer ?? {});
-    if (globalServerJson !== projectServerJson) {
-      // Config changed in global — update project
-      projectEntry.mcpServer = globalEntry.mcpServer ? { ...globalEntry.mcpServer } : undefined;
-      updated.push(mcpId);
-    }
-
-    // Sync globalEnabled state (legacy `enabled` field no longer written)
-    projectEntry.globalEnabled = globalEntry.globalEnabled;
-
-    // Cascade disable/re-enable logic
-    if (cascadeDisabled.has(mcpId) && !prevCascade.has(mcpId)) {
-      // Newly cascade-disabled: set blockedCats to all cats
-      projectEntry.blockedCats = [...allCatIds];
-      newCascadeDisabled.push(mcpId);
-    } else if (!cascadeDisabled.has(mcpId) && prevCascade.has(mcpId)) {
-      // Re-enabled globally: clear cascade-disabled blockedCats
-      projectEntry.blockedCats = [];
-    } else if (cascadeDisabled.has(mcpId)) {
-      newCascadeDisabled.push(mcpId);
+    const source = opts?.cascadeDisabledMcps?.has(mcpId) ? { ...globalEntry, globalEnabled: false } : globalEntry;
+    const next = projectMcpEntry(source, projectEntry, inherited, prevCascade.has(mcpId));
+    if (!projectEntry) {
+      added.push(mcpId);
+      projectConfig.capabilities.push(next);
+    } else {
+      const before = canonicalJson(projectEntry);
+      Object.assign(projectEntry, next);
+      if (before !== canonicalJson(projectEntry)) updated.push(mcpId);
     }
   }
 
-  // 5. Process: remove orphans (in project but not global, unless external)
   for (const [mcpId, projectEntry] of projectMcpMap) {
-    if (!globalMcpMap.has(mcpId) && projectEntry.source !== 'external') {
+    if (
+      !globalMcpMap.has(mcpId) &&
+      !projectEntry.mcpServerOverride &&
+      (projectEntry.source !== 'external' || inherited.has(mcpId))
+    ) {
       removed.push(mcpId);
       projectConfig.capabilities = projectConfig.capabilities.filter(
         (cap) => !(cap.type === 'mcp' && cap.id === mcpId),
@@ -209,7 +167,7 @@ async function syncMcpProjectUnlocked(
   projectConfig.mcpSync = {
     sourceConfigHash: syncedHash,
     lastSyncedAt: new Date().toISOString(),
-    ...(newCascadeDisabled.length > 0 ? { cascadeDisabledMcps: newCascadeDisabled } : {}),
+    ...inheritedState(globalMcpEntries, inherited),
   };
 
   // 7. Write

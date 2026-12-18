@@ -10,6 +10,7 @@
 
 import type { CapabilitiesConfig, CapabilityEntry } from '@cat-cafe/shared';
 import { withCapabilityLock, writeCapabilitiesConfig } from '../config/capabilities/capability-orchestrator.js';
+import { inheritedPolicy, inheritedState, projectMcpEntry } from '../config/capabilities/mcp-inheritance.js';
 import { readMcpSyncConfig } from './mcp-config-state.js';
 import type { McpDriftResult, McpIssue } from './mcp-drift-detector.js';
 import { computeGlobalMcpHash, extractMcpEntries } from './mcp-sync-engine.js';
@@ -84,17 +85,27 @@ async function syncMcpDriftUnlocked(
 
   const projectConfig = await readMcpSyncConfig(projectRoot, 'project');
 
+  const inherited = inheritedPolicy(projectConfig);
   // Process each issue
   for (const issue of drift.issues) {
     switch (issue.type) {
       case 'global-new':
-        resolveGlobalNew(issue, globalMcpMap, projectConfig, added);
+        resolveGlobalNew(issue, globalMcpMap, projectConfig, added, inherited);
         break;
       case 'project-orphan':
         resolveProjectOrphan(issue, projectConfig, removed);
         break;
       case 'config-mismatch':
-        resolveConfigMismatch(issue, globalMcpMap, projectConfig, resolutionMap, updated, skipped, conflictPolicy);
+        resolveConfigMismatch(
+          issue,
+          globalMcpMap,
+          projectConfig,
+          resolutionMap,
+          updated,
+          skipped,
+          inherited,
+          conflictPolicy,
+        );
         break;
     }
   }
@@ -106,9 +117,7 @@ async function syncMcpDriftUnlocked(
   projectConfig.mcpSync = {
     sourceConfigHash: syncedHash,
     lastSyncedAt: new Date().toISOString(),
-    ...(projectConfig.mcpSync?.cascadeDisabledMcps?.length
-      ? { cascadeDisabledMcps: projectConfig.mcpSync.cascadeDisabledMcps }
-      : {}),
+    ...inheritedState(globalMcpEntries, inherited),
   };
 
   await writeCapabilitiesConfig(projectRoot, projectConfig);
@@ -119,27 +128,19 @@ async function syncMcpDriftUnlocked(
 // ── Resolvers per issue type ─────────────────────────────────────────────────
 
 /**
- * global-new → add MCP entry to project (blockedCats=[]).
+ * global-new → add the global definition with its access restrictions.
  */
 function resolveGlobalNew(
   issue: McpIssue,
   globalMcpMap: Map<string, CapabilityEntry>,
   projectConfig: CapabilitiesConfig,
   added: string[],
+  inherited: ReturnType<typeof inheritedPolicy>,
 ): void {
   const globalEntry = globalMcpMap.get(issue.mcpId);
   if (!globalEntry) return;
 
-  projectConfig.capabilities.push({
-    id: globalEntry.id,
-    type: 'mcp',
-    enabled: globalEntry.enabled,
-    globalEnabled: globalEntry.globalEnabled,
-    source: globalEntry.source,
-    mcpServer: globalEntry.mcpServer ? { ...globalEntry.mcpServer } : undefined,
-    blockedCats: [],
-    ...(globalEntry.pluginId ? { pluginId: globalEntry.pluginId } : {}),
-  });
+  projectConfig.capabilities.push(projectMcpEntry(globalEntry, undefined, inherited));
   added.push(issue.mcpId);
 }
 
@@ -164,6 +165,7 @@ function resolveConfigMismatch(
   resolutionMap: Map<string, 'use-global' | 'keep-project'>,
   updatedList: string[],
   skippedList: string[],
+  inherited: ReturnType<typeof inheritedPolicy>,
   conflictPolicy?: 'use-global' | 'keep-project',
 ): void {
   const decision = resolutionMap.get(issue.mcpId) ?? conflictPolicy ?? 'use-global';
@@ -180,11 +182,9 @@ function resolveConfigMismatch(
   const projectEntry = projectConfig.capabilities.find((cap) => cap.type === 'mcp' && cap.id === issue.mcpId);
   if (!projectEntry) return;
 
-  projectEntry.mcpServer = globalEntry.mcpServer ? { ...globalEntry.mcpServer } : undefined;
-  // Clear override — spec §6.4: "删除 mcpServerOverride，回到使用全局配置"
+  const cascaded = projectConfig.mcpSync?.cascadeDisabledMcps?.includes(issue.mcpId);
+  Object.assign(projectEntry, projectMcpEntry(globalEntry, projectEntry, inherited, cascaded));
   delete projectEntry.mcpServerOverride;
-  projectEntry.globalEnabled = globalEntry.globalEnabled;
-  projectEntry.enabled = globalEntry.enabled;
 
   updatedList.push(issue.mcpId);
 }

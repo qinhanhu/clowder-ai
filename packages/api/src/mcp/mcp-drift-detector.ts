@@ -9,6 +9,7 @@
 
 import { createHash } from 'node:crypto';
 import type { CapabilitiesConfig, CapabilityEntry } from '@cat-cafe/shared';
+import { inheritedPolicy, mcpDefinition } from '../config/capabilities/mcp-inheritance.js';
 import { listAllProjectPaths } from '../config/governance/list-all-projects.js';
 import { readMcpSyncConfig } from './mcp-config-state.js';
 import { canonicalJson, extractMcpEntries } from './mcp-sync-engine.js';
@@ -53,28 +54,18 @@ function computeDriftHash(globalEntries: CapabilityEntry[], projectEntries: Capa
   const sortedProject = [...projectEntries].sort((a, b) => a.id.localeCompare(b.id));
   hash.update('global:');
   for (const e of sortedGlobal) {
-    hash.update(`${e.id}:${canonicalJson(mcpDriftSnapshot(e))}|`);
+    hash.update(canonicalJson([e.id, mcpDefinition(e), e.blockedCats ?? []]));
   }
   hash.update('project:');
   for (const e of sortedProject) {
-    hash.update(`${e.id}:${canonicalJson(mcpDriftSnapshot(e))}:${canonicalJson(e.mcpServerOverride ?? null)}|`);
+    hash.update(`${e.id}:${canonicalJson(mcpDefinition(e))}:${canonicalJson(e.mcpServerOverride ?? null)}|`);
   }
   return hash.digest('hex').slice(0, 16);
 }
 
-function mcpDriftSnapshot(entry: CapabilityEntry): {
-  mcpServer: CapabilityEntry['mcpServer'];
-  globalEnabled: boolean;
-} {
-  return {
-    mcpServer: entry.mcpServer,
-    globalEnabled: entry.globalEnabled ?? entry.enabled ?? true,
-  };
-}
-
 function entryConfigHash(entry: CapabilityEntry): string {
   return createHash('sha256')
-    .update(canonicalJson(mcpDriftSnapshot(entry)))
+    .update(canonicalJson(mcpDefinition(entry)))
     .digest('hex')
     .slice(0, 16);
 }
@@ -117,9 +108,13 @@ export async function checkMcpProject(
     }
   }
 
-  // 2. project-orphan: in project (non-external) but not in global
+  const inherited = inheritedPolicy(pc);
   for (const [mcpId, projectEntry] of projectMcpMap) {
-    if (!globalMcpMap.has(mcpId) && projectEntry.source !== 'external') {
+    if (
+      !globalMcpMap.has(mcpId) &&
+      !projectEntry.mcpServerOverride &&
+      (projectEntry.source !== 'external' || inherited.has(mcpId))
+    ) {
       issues.push({
         type: 'project-orphan',
         mcpId,
@@ -138,7 +133,13 @@ export async function checkMcpProject(
     // Compare against the non-override config/state (what the project received at last sync)
     const projectHash = entryConfigHash(projectEntry);
 
-    if (globalHash !== projectHash) {
+    const previous = inherited.get(mcpId);
+    const changedBlocks = canonicalJson(previous?.blocked ?? []) !== canonicalJson(globalEntry.blockedCats ?? []);
+    if (
+      globalHash !== projectHash ||
+      changedBlocks ||
+      (!mcpDefinition(globalEntry).globalEnabled && Array.isArray(projectEntry.blockedCats))
+    ) {
       issues.push({
         type: 'config-mismatch',
         mcpId,

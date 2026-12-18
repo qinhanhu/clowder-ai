@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { CapabilitiesConfig } from '@cat-cafe/shared';
 import { captureEnvironmentReferences } from '../../utils/env-references.js';
 import { isSameCapabilityRoot } from './invoke-capability-root.js';
@@ -69,6 +70,33 @@ function read(root: string): CapabilitiesConfig | null {
   }
 }
 
+// Older project snapshots copied the launch verbatim but omitted discoveredFrom.
+// Compare before environment overlays. Never import switches or change the project's carrier policy.
+function isCopiedCodexRepl(registered: CapabilitiesConfig, project: CapabilitiesConfig): boolean {
+  const entries = (config: CapabilitiesConfig) => config.capabilities.filter((cap) => cap.id === 'node_repl');
+  const [original, otherOriginal] = entries(registered);
+  const [copy, otherCopy] = entries(project);
+  if (!original || !copy || otherOriginal || otherCopy) return false;
+  return (
+    original.discoveredFrom === 'codex' &&
+    copy.discoveredFrom === undefined &&
+    (original.globalEnabled ?? original.enabled ?? true) &&
+    !original.blockedCats?.length &&
+    [original, copy].every(
+      (cap) =>
+        cap.type === 'mcp' &&
+        cap.source === 'external' &&
+        !cap.pluginId &&
+        !!cap.mcpServer &&
+        !cap.mcpServerOverride &&
+        !cap.allowCrossCarrier &&
+        !cap.discoveredFromAliases?.length &&
+        !cap.sourceVariants?.length,
+    ) &&
+    isDeepStrictEqual(original.mcpServer, copy.mcpServer)
+  );
+}
+
 /**
  * Read the existing project/global discovery configuration. Registered ${ENV}
  * mappings supersede copied literal values, so old project snapshots can use
@@ -82,6 +110,7 @@ export function readInvocationMcpConfig(
   config: CapabilitiesConfig | null;
   configSourceRoot: string;
   accessScope: 'global' | 'project';
+  copiedCodexRepl?: boolean;
 } {
   const registered = read(globalRoot);
   const project = projectRoot && !isSameCapabilityRoot(projectRoot, globalRoot) ? read(projectRoot) : null;
@@ -93,6 +122,7 @@ export function readInvocationMcpConfig(
   return {
     configSourceRoot: projectRoot!,
     accessScope: 'project',
+    copiedCodexRepl: isCopiedCodexRepl(registered, project),
     config: {
       ...project,
       capabilities: project.capabilities.map((entry) => {
