@@ -1,7 +1,13 @@
 import { createCatId, type ProviderSubexecutionSemanticEvent } from '@cat-cafe/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { QueueEntry } from '@/stores/chat-types';
-import { chatModels, composerTrigger, evidenceMessageCards, memberRunners } from '../chat-models';
+import {
+  chatModels,
+  composerTrigger,
+  evidenceMessageCards,
+  memberRunners,
+  toggleExecutionRecord,
+} from '../chat-models';
 import { fixtureData, fixtureUi } from './chat-fixture';
 
 describe('chat contract projections', () => {
@@ -456,6 +462,102 @@ describe('chat contract projections', () => {
     expect(after.quote?.mid).toBe('user-1');
   });
 
+  it('opens a live execution as soon as progress arrives and folds it when the response finishes', () => {
+    const data = fixtureData();
+    const ui = fixtureUi();
+    const row = () => chatModels(data, ui).chatStream.items[1];
+    const message = data.messages[1];
+    message.isStreaming = true;
+    message.thinking = 'Public progress';
+    expect(row()).toMatchObject({ meta: { open: true }, exec: { live: true } });
+    message.toolEvents = [{ id: 'call', type: 'tool_use', toolName: 'Read', label: 'Read file', timestamp: 1 }];
+    expect(row().meta).toMatchObject({ open: true, toolCount: 1 });
+    message.isStreaming = false;
+    expect(row()).toMatchObject({ meta: { open: false, toolCount: 1 }, exec: { live: false } });
+    ui.recordExpanded = true;
+    expect(row().meta).toMatchObject({ open: true });
+  });
+
+  it('keeps manual changes through later chunks without carrying a live override into history', () => {
+    const data = fixtureData();
+    const ui = fixtureUi();
+    const message = data.messages[1];
+    const meta = () => chatModels(data, ui).chatStream.items[1].meta;
+    message.isStreaming = true;
+    message.toolEvents = [{ id: 'call', type: 'tool_use', label: 'Read file', timestamp: 1 }];
+    expect(meta()).toMatchObject({ open: true });
+    toggleExecutionRecord(data, ui, message);
+    message.content += 'Next chunk';
+    expect(meta()).toMatchObject({ open: false });
+    toggleExecutionRecord(data, ui, message);
+    expect(meta()).toMatchObject({ open: true });
+    message.isStreaming = false;
+    expect(meta()).toMatchObject({ open: false });
+    toggleExecutionRecord(data, ui, message);
+    expect(meta()).toMatchObject({ open: true });
+  });
+
+  it('reopens a manually folded live execution when located without pinning it in history', () => {
+    const data = fixtureData();
+    const ui = fixtureUi();
+    const message = data.messages[1];
+    message.isStreaming = true;
+    message.thinking = 'Visible progress';
+    toggleExecutionRecord(data, ui, message);
+    toggleExecutionRecord(data, ui, message, true);
+    toggleExecutionRecord(data, ui, message, true);
+    expect(chatModels(data, ui).chatStream.items[1].meta).toMatchObject({ open: true });
+    message.isStreaming = false;
+    expect(chatModels(data, ui).chatStream.items[1].meta).toMatchObject({ open: false });
+  });
+
+  it('removes a summary-only log for the selected conversation and restores it without changing the message', () => {
+    const data = fixtureData();
+    const ui = fixtureUi();
+    const message = data.messages[1];
+    message.thinking = 'Visible progress';
+    const row = () => chatModels(data, ui).chatStream.items[1];
+    ui.disp = { other: { thinking: false } };
+    expect(row().exec).not.toBeNull();
+    ui.disp[data.threadId] = { thinking: false };
+    expect(row()).toMatchObject({ exec: null, meta: null });
+    expect(message.thinking).toBe('Visible progress');
+    ui.disp[data.threadId].thinking = true;
+    expect(row().exec).not.toBeNull();
+  });
+
+  it.each([
+    ['canceled', '已停止回复。'],
+    ['interrupted', '回复已中断。'],
+    ['failed', '回复失败。'],
+    ['completed', '已完成，没有返回可显示内容。'],
+  ] as const)('keeps the %s notice when the only content is a hidden summary', (status, label) => {
+    const data = fixtureData();
+    const ui = fixtureUi();
+    data.messages[1] = {
+      ...data.messages[1],
+      content: '',
+      thinking: 'Public progress',
+      lifecycle: {
+        kind: 'response',
+        orderKey: 'sequence',
+        invocationId: 'run-1',
+        targetId: 'codex',
+        inputEntryIds: [],
+        inputMessageIds: ['user-1'],
+        status,
+        startedAt: 1,
+        completedAt: 2,
+      },
+    };
+    ui.disp = { [data.threadId]: { thinking: false } };
+    const hidden = chatModels(data, ui);
+    expect(hidden.chatStream.items[1]).toMatchObject({ md: label, exec: null });
+    expect(hidden.chatTicksParts.item(1).excerpt).toBe(label);
+    ui.disp[data.threadId].thinking = true;
+    expect(chatModels(data, ui).chatStream.items[1].md).toBe('');
+  });
+
   it("shows the active run's processing response as replying: tip before output, current action, then silence", () => {
     const data = fixtureData(),
       lifecycle = {
@@ -484,8 +586,9 @@ describe('chat contract projections', () => {
       ...data.messages[1],
       toolEvents: [{ id: 'call', type: 'tool_use', toolName: 'Read', label: 'Read file', timestamp: 5 }],
     };
-    expect(chatModels(data, fixtureUi()).chatStream.items[1].meta).toMatchObject({
-      roll: { a: 'Read file', tools: 1, subs: 0, at: 5 },
+    expect(chatModels(data, fixtureUi()).chatStream.items[1]).toMatchObject({
+      meta: { open: true, roll: { a: 'Read file', tools: 1, subs: 0, at: 5 } },
+      exec: { live: true },
     });
     data.live = { [data.threadId]: { codex: 'alive_but_silent' } };
     expect(chatModels(data, fixtureUi()).chatStream.items[1].meta).toMatchObject({ quiet: true, minutes: 0 });

@@ -40,6 +40,7 @@ export interface ChatUiState {
   multi: boolean;
   picked: Record<string, { text: boolean; blocks: Record<string, boolean> }>;
   execOpen: Record<string, boolean>;
+  disp?: Record<string, { thinking?: boolean }>;
   recordExpanded?: boolean;
   editing?: Record<string, boolean>;
   asking?: Record<string, boolean>;

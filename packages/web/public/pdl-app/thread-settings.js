@@ -1,6 +1,21 @@
 'use strict';
 function bindThreadSettings() {
   const select = CHANGES.cafeSel;
+  const display = function (id) {
+    // Switching conversations can replace the host state without rebinding this script.
+    const preferences = (CS.disp ??= Object.create(null));
+    if (!preferences[id]) {
+      const saved = store.get('thread-display:' + id, null);
+      preferences[id] = { thinking: saved?.thinking !== false };
+    }
+    return preferences[id];
+  };
+  beforeRender(function () {
+    display(chatPort.threadId);
+  });
+  SET_AFTER['cs.disp.{t}.{k}'] = function (value, d) {
+    if (d.k === 'thinking') store.set('thread-display:' + d.t, { thinking: value });
+  };
   function featureOptions() {
     const board = projectData('board');
     return [].concat(
@@ -83,7 +98,7 @@ function bindThreadSettings() {
         pinned: !!t.pinned,
         feats: featureOptions(),
         feat: t.backlogItemId || '',
-        disp: { id: m.id, record: 'follow' },
+        disp: { id: m.id, record: 'follow', thinking: display(m.id).thinking },
         open: m.open,
         goal: CS.f['ts-goal'],
         goalRead: !!m.goal,
