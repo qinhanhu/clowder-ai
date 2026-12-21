@@ -1,0 +1,475 @@
+Wait for a verified Codex MCP inventory before submitting a turn.
+
+Base official.agent-codex 0.2.0-alpha.14.mac.3
+Archive SHA-256 6bdec1cc60366d6d55fdffc641ed8864cf21bdc5167c1d5ad18caa0a9b11cdda
+Extract package/ into packages/agent-codex. Apply this patch from the parent of packages/.
+Run node --test packages/agent-codex/test/app-server/mcp-startup.test.mjs.
+Run the plugin repository's npm run pack:h9-agents and import only the Codex receipt and archive.
+A terminal inventory mismatch now emits a redacted diagnostic event before the original failed done.
+
+diff --git a/packages/agent-codex/npm-shrinkwrap.json b/packages/agent-codex/npm-shrinkwrap.json
+index e0fdd10..f92d45d 100644
+--- a/packages/agent-codex/npm-shrinkwrap.json
++++ b/packages/agent-codex/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-codex",
+-  "version": "0.2.0-alpha.14.mac.3",
++  "version": "0.2.0-alpha.14.mac.4",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-codex",
+-      "version": "0.2.0-alpha.14.mac.3",
++      "version": "0.2.0-alpha.14.mac.4",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-codex/package.json b/packages/agent-codex/package.json
+index 49ca510..9d3e75e 100644
+--- a/packages/agent-codex/package.json
++++ b/packages/agent-codex/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-codex",
+-  "version": "0.2.0-alpha.14.mac.3",
++  "version": "0.2.0-alpha.14.mac.4",
+   "description": "Adapt native Codex CLI and App Server sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-codex/plugin.yaml b/packages/agent-codex/plugin.yaml
+index 3dd7c30..a6de799 100644
+--- a/packages/agent-codex/plugin.yaml
++++ b/packages/agent-codex/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-codex
+-version: 0.2.0-alpha.14.mac.3
++version: 0.2.0-alpha.14.mac.4
+ contractVersion: 0.4.0-candidate.2
+ name: Codex
+ icon:
+diff --git a/packages/agent-codex/src/app-server/index.mjs b/packages/agent-codex/src/app-server/index.mjs
+index 5de088b..5a6eb25 100644
+--- a/packages/agent-codex/src/app-server/index.mjs
++++ b/packages/agent-codex/src/app-server/index.mjs
+@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
+ import { win32 } from 'node:path';
+ import { setTimeout as delay } from 'node:timers/promises';
+ import { AppServerConnectionClosed, createAppServerRpc, isActiveWriterRejection, isMissingSavedThread } from './app-server-rpc.mjs';
+-import { parseMcpPolicy, matchesExternalHttpConfiguration, matchesMcpConfiguration, matchesMcpInventory, projectNativeMcp } from './mcp-inventory.mjs';
++import { parseMcpPolicy, matchesExternalHttpConfiguration, matchesMcpConfiguration, readMcpInventory, projectNativeMcp } from './mcp-inventory.mjs';
+ import { projectCodexSubexecution } from './subexecution-identity.mjs';
+ import { createCodexSubexecutionTracker } from './subexecution-tracker.mjs';
+ import { nativeGoal, projectNativeGoal } from './native-goal.mjs';
+@@ -39,6 +39,7 @@ const approvalPolicies = ['untrusted', 'on-failure', 'on-request', 'never'];
+ function requestStop(session, turn) {
+   turn.cancelRequested = true;
+   turn.capacityWait?.abort();
++  turn.inventoryWait?.abort();
+   turn.stopTimer ??= setTimeout(() => void session.rpc.close(true).catch(() => undefined), STOP_GRACE_MS);
+   turn.stopTimer.unref?.();
+   if (!turn.id) return;
+@@ -531,15 +532,16 @@ function create() {
+                   !requiredTools.every(tool => typeof tool === 'string' && tool.length > 0 && tool.length <= 512))
+                 throw new Error('Invalid required tool set');
+               if (session.mcpPolicy || watcher || requiredTools.length) {
+-                const inventory = await session.rpc.request('mcpServerStatus/list', {
+-                  threadId: session.nativeId, detail: 'toolsAndAuthOnly', limit: 100,
+-                }).catch(() => undefined);
+-                if (turn.cancelRequested) {
++                turn.inventoryWait = new AbortController();
++                const check = await readMcpInventory(session.rpc, session.nativeId, session.mcpPolicy ?? new Map(),
++                  AbortSignal.any([context.signal, turn.inventoryWait.signal]));
++                turn.inventoryWait = undefined;
++                if (turn.cancelRequested || context.signal.aborted) {
+                   yield { type: 'done', outcome: 'cancelled' };
+                   return;
+                 }
+                 context.signal.throwIfAborted();
+-                visibleMcpTools = matchesMcpInventory(inventory, session.mcpPolicy ?? new Map());
++                visibleMcpTools = check.tools;
+                 const available = new Set(visibleMcpTools ? [...visibleMcpTools].flatMap(([server, tools]) =>
+                   [...tools].map(tool => `${server}::${tool}`)) : []);
+                 const missing = requiredTools.filter(tool => !available.has(tool));
+@@ -551,10 +553,14 @@ function create() {
+                   return;
+                 }
+                 if (!visibleMcpTools) {
++                  yield { type: 'diagnostics', diagnostics: { upstreamError: {
++                    kind: 'unknown', transient: false,
++                    rawReason: 'codex_mcp_inventory_mismatch: ' + check.reason + ' (checks=' + check.attempts + ')',
++                  } } };
+                   yield { type: 'done', outcome: 'failed', errorCode: 'codex_mcp_inventory_mismatch' };
+                   return;
+                 }
+-                mcpStatus = inventory.data.flatMap(server => {
++                mcpStatus = check.inventory.data.flatMap(server => {
+                   if (!visibleMcpTools.has(server?.name)) return [];
+                   const status = server.runtimeStatus === 'starting' ? 'pending' : server.runtimeStatus;
+                   return ['connected', 'pending'].includes(status) ? [{ name: server.name, status }] : [];
+diff --git a/packages/agent-codex/src/app-server/mcp-inventory.mjs b/packages/agent-codex/src/app-server/mcp-inventory.mjs
+index 3c5f671..52de6f3 100644
+--- a/packages/agent-codex/src/app-server/mcp-inventory.mjs
++++ b/packages/agent-codex/src/app-server/mcp-inventory.mjs
+@@ -1,4 +1,5 @@
+ import { createHash } from 'node:crypto';
++import { setTimeout as delay } from 'node:timers/promises';
+
+ const ambientNames = ['codex_app', 'codex_apps', 'cua_repl', 'magpie-artifacts', 'node_repl', 'magpie-memory'];
+ const nodeReplToolNames = ['js', 'js_add_node_module_dir', 'js_reset', 'turn_ended'];
+@@ -189,46 +190,95 @@ export function matchesMcpConfiguration(config, policy) {
+     record(server) && policy.has(name) && (server.default_tools_approval_mode ?? undefined) === policy.get(name).approvalMode);
+ }
+
+-/** Require positive, exact inventory proof on this thread before any model turn. */
+-export function matchesMcpInventory(payload, policy) {
+-  if (!record(payload) || !Array.isArray(payload.data) ||
+-      (payload.nextCursor !== undefined && payload.nextCursor !== null)) return false;
++// An in-flight server can delay admission, but cannot authorize any tool. Check
++// the entire page first so a hard failure always takes precedence over waiting.
++function inspectMcpInventory(payload, policy) {
++  if (!record(payload) || !Array.isArray(payload.data)) return { reason: 'invalid_response' };
++  if (payload.nextCursor != null) return { reason: 'incomplete_page' };
+   const enabled = payload.data.filter(server => server?.runtimeStatus !== 'disabled');
+   const seen = new Map();
++  let retry;
+   for (const server of enabled) {
+     const expected = policy.get(server?.name);
+-    if (!expected || seen.has(server.name)) return false;
++    if (!expected || seen.has(server.name)) return { reason: 'unexpected_server' };
++    if (!record(server.tools)) return { reason: 'invalid_inventory' };
++    const tools = Object.keys(server.tools);
+     if (expected.externalDirect) {
+-      if (!record(server.tools)) return false;
+-      const tools = Object.keys(server.tools);
+       if (server.runtimeStatus === 'connected' && server.toolsError == null) {
+-        if (!tools.every(toolName)) return false;
++        if (!tools.every(toolName)) return { reason: 'invalid_tool_name' };
+         seen.set(server.name, new Set(tools));
+       } else if (tools.length === 0) {
+         seen.set(server.name, new Set());
+       } else {
+-        return false;
++        return { reason: 'external_server_error' };
+       }
+       continue;
+     }
+-    if (
+-      (server.runtimeStatus !== 'connected' && !(expected.digest &&
+-        (server.runtimeStatus === null || (expected.allowStartingCached && server.runtimeStatus === 'starting')))) ||
+-      server.toolsError != null || !record(server.tools)
+-    )
+-      return false;
+-    const tools = Object.keys(server.tools);
++    if (server.toolsError != null) {
++      // A separate discovery process can fail while the thread's server is starting or ready.
++      // Never grant access from an errored response, even when a cached inventory is allowed.
++      if ((server.runtimeStatus !== 'starting' && server.runtimeStatus !== 'connected') ||
++        typeof server.toolsError !== 'string' || !server.toolsError.trim() || tools.length !== 0)
++        return { reason: 'tools_error' };
++      retry = 'tool_query_timeout';
++      seen.set(server.name, new Set());
++      continue;
++    }
++    if (server.runtimeStatus === 'starting') {
++      const cached = expected.digest && expected.allowStartingCached &&
++        (tools.length > 0 || expected.digest === emptyInventoryDigest);
++      if (!cached) retry ??= 'startup_timeout';
++      if (tools.length === 0 && !cached) {
++        seen.set(server.name, new Set());
++        continue;
++      }
++    } else if (server.runtimeStatus !== 'connected' && !(expected.digest && server.runtimeStatus === null)) {
++      return { reason: 'not_connected' };
++    }
+     if (expected.scopedGateway) {
+-      if (!tools.every(toolName)) return false;
++      if (!tools.every(toolName)) return { reason: 'invalid_tool_name' };
+       seen.set(server.name, new Set(tools));
+     } else if (expected.digest) {
+       if (!tools.every(toolName) || createHash('sha256').update(JSON.stringify(tools.sort())).digest('hex') !== expected.digest)
+-        return false;
++        return { reason: 'tool_digest_mismatch' };
+       seen.set(server.name, new Set(tools));
+     } else {
+-      if (tools.length !== expected.toolNames.size || !tools.every(tool => expected.toolNames.has(tool))) return false;
++      if (tools.length !== expected.toolNames.size || !tools.every(tool => expected.toolNames.has(tool)))
++        return { reason: 'tool_set_mismatch' };
+       seen.set(server.name, expected.toolNames);
+     }
+   }
+-  return [...policy].every(([name, expected]) => seen.has(name) || expected.optionalEmpty || expected.externalDirect) && seen;
++  if (![...policy].every(([name, expected]) => seen.has(name) || expected.optionalEmpty || expected.externalDirect))
++    return { reason: 'missing_server' };
++  return retry ? { retry } : { tools: seen };
++}
++
++/** Require positive, exact inventory proof on this thread before any model turn. */
++export function matchesMcpInventory(payload, policy) {
++  return inspectMcpInventory(payload, policy).tools ?? false;
++}
++
++const startupDelays = [100, 200, 400, 800, 1000, 1000, 1000];
++
++export async function readMcpInventory(rpc, threadId, policy, signal) {
++  // Only the read-only status request is repeatable, never thread/start or turn/start.
++  // Keep the normal first RPC timeout. Bound the whole retry phase, including stalled RPCs.
++  let attempts = 0;
++  let wait = signal;
++  let timeoutReason = 'startup_timeout';
++  for (;;) {
++    const inventory = await rpc.request('mcpServerStatus/list', {
++      threadId, detail: 'toolsAndAuthOnly', limit: 100,
++    }, wait).catch(() => undefined);
++    attempts++;
++    if (wait.aborted) return { reason: timeoutReason, attempts };
++    if (!inventory) return { reason: 'request_failed', attempts };
++    const check = inspectMcpInventory(inventory, policy);
++    if (!check.retry) return { inventory, ...check, attempts };
++    timeoutReason = check.retry;
++    if (attempts > startupDelays.length) return { reason: timeoutReason, attempts };
++    if (attempts === 1) wait = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
++    await delay(startupDelays[attempts - 1], undefined, { signal: wait }).catch(() => undefined);
++    if (wait.aborted) return { reason: timeoutReason, attempts };
++  }
+ }
+diff --git b/packages/agent-codex/test/app-server/mcp-startup.test.mjs b/packages/agent-codex/test/app-server/mcp-startup.test.mjs
+new file mode 100644
+index 0000000..a7e0ec0
+--- /dev/null
++++ b/packages/agent-codex/test/app-server/mcp-startup.test.mjs
+@@ -0,0 +1,233 @@
++import assert from 'node:assert/strict';
++import { PassThrough } from 'node:stream';
++import { test } from 'node:test';
++import plugin from '../../src/index.mjs';
++import { matchesMcpInventory, parseMcpPolicy, readMcpInventory } from '../../src/app-server/mcp-inventory.mjs';
++
++const threadId = '019a643b-2c83-7d82-81fc-b1b6498e2f8a';
++const sessionId = 'fixture-session';
++const invocationId = 'fixture-turn';
++const policy = [{ name: 'cat-cafe', approvalMode: 'approve', scopedGateway: true }];
++const gateway = (status) => ({ name: 'cat-cafe', runtimeStatus: status, tools: status === 'connected' ? { read: {} } : {} });
++const page = (...data) => ({ data, nextCursor: null });
++
++async function start(t, inventory, options = {}) {
++  const app = plugin.create().start();
++  const actions = app.actions;
++  const stdout = new PassThrough();
++  const controller = new AbortController();
++  const methods = [];
++  const send = frame => stdout.write(JSON.stringify(frame) + '\n');
++  let lists = 0;
++  const first = Promise.withResolvers();
++  const process = {
++    stdout, stderr: [], exit: [],
++    async write(bytes) {
++      const { id, method, params } = JSON.parse(Buffer.from(bytes).toString('utf8'));
++      methods.push(method);
++      if (id === undefined) return;
++      const reply = result => send({ id, result });
++      if (method === 'initialize') return reply({ userAgent: 'clowder-ai/0.173.0 (fixture)' });
++      if (method === 'account/read') {
++        return reply({ account: { type: 'chatgpt' }, userId: 'fixture', workspaceRouting: { chatgptAccountId: 'fixture' } });
++      }
++      if (method === 'thread/start') return reply({ thread: { id: threadId, cwd: '/fixture', modelProvider: 'openai' } });
++      if (method === 'mcpServerStatus/list') {
++        assert.deepEqual(params, { threadId, detail: 'toolsAndAuthOnly', limit: 100 });
++        const result = inventory(lists++);
++        if (result === 'error') send({ id, error: { code: -32000, message: 'secret-fixture' } });
++        else if (result !== 'hang') reply(result);
++        first.resolve();
++        return;
++      }
++      if (method === 'turn/start') {
++        assert.equal(params.threadId, threadId);
++        reply({ turn: { id: 'turn', status: 'inProgress' } });
++        send({ method: 'turn/completed', params: { threadId, turn: { id: 'turn', status: 'completed' } } });
++        return;
++      }
++      throw new Error('unexpected method ' + method);
++    },
++    async endInput() { stdout.end(); },
++    async terminate() { stdout.end(); },
++  };
++  t.after(() => app.stop());
++  const context = { signal: controller.signal, nativeRuntime: { openProcess: async () => process, authorizeAccount: async () => true } };
++  const opened = await actions['codex-app-server.openSession']({
++    sessionId, cwd: '/fixture', nativePolicy: { sandbox: 'read-only', approvalPolicy: 'never' },
++    mcpPolicy: options.mcpPolicy ?? policy,
++  }, context);
++  assert.equal(opened.ok, true, JSON.stringify(opened));
++  const events = Array.fromAsync(actions['codex-app-server.startTurn']({
++    sessionId, invocationId, prompt: 'fixture', requiredTools: options.requiredTools,
++  }, context));
++  return {
++    events, first: first.promise, methods,
++    count: method => methods.filter(item => item === method).length,
++    cancel: () => actions['codex-app-server.cancel']({ sessionId, invocationId }),
++    abort: () => controller.abort(),
++  };
++}
++
++test('App Server accepts a ready MCP inventory with one read and one model turn', async t => {
++  const run = await start(t, () => page(gateway('connected')));
++  const events = await run.events;
++  assert.equal(events.at(-1).outcome, 'completed', JSON.stringify({ events, methods: run.methods }));
++  assert.equal(run.count('mcpServerStatus/list'), 1);
++  assert.equal(run.count('turn/start'), 1);
++});
++
++test('App Server waits for a starting MCP gateway before issuing its only turn/start', async t => {
++  const run = await start(t, n => page(gateway(n === 0 ? 'starting' : 'connected')));
++  const events = await run.events;
++  assert.equal(events.at(-1).outcome, 'completed', JSON.stringify({ events, methods: run.methods }));
++  assert.equal(run.count('mcpServerStatus/list'), 2);
++  assert.equal(run.count('thread/start'), 1);
++  assert.equal(run.count('turn/start'), 1);
++});
++
++test('an unexpected service blocks a starting gateway without a retry', async t => {
++  const run = await start(t, () => page(gateway('starting'), { ...gateway('connected'), name: 'unexpected' }));
++  const events = await run.events;
++  assert.equal(events.at(-1).errorCode, 'codex_mcp_inventory_mismatch');
++  assert.equal(run.count('mcpServerStatus/list'), 1);
++  assert.equal(run.count('turn/start'), 0);
++});
++
++test('an exact tool policy waits for discovery and checks required tools on the final inventory', async t => {
++  const run = await start(t, n => page(gateway(n === 0 ? 'starting' : 'connected')), {
++    mcpPolicy: [{ name: 'cat-cafe', toolNames: ['read'] }], requiredTools: ['cat-cafe::read'],
++  });
++  const events = await run.events;
++  assert.equal(events.at(-1).outcome, 'completed');
++  assert.equal(run.count('mcpServerStatus/list'), 2);
++  assert.equal(run.count('turn/start'), 1);
++  assert.deepEqual(events.find(event => event.type === 'mcp_status')?.servers, [{ name: 'cat-cafe', status: 'connected' }]);
++});
++
++test('unavailable required tools retain the existing required_tools_unavailable response', async t => {
++  const run = await start(t, n => page(gateway(n === 0 ? 'starting' : 'connected')), {
++    requiredTools: ['cat-cafe::write'],
++  });
++  const events = await run.events;
++  assert.equal(events.at(-1).errorCode, 'required_tools_unavailable');
++  assert.deepEqual(events[0].diagnostics.requiredToolsUnavailable.missingTools, ['cat-cafe::write']);
++  assert.equal(run.count('turn/start'), 0);
++});
++
++test('retry revalidates the full inventory and never trusts the last partial result', async t => {
++  const run = await start(t, n => n === 0
++    ? page(gateway('starting'))
++    : page({ ...gateway('connected'), tools: { 'secret-fixture': {} } }),
++  { mcpPolicy: [{ name: 'cat-cafe', toolNames: ['read'] }] });
++  const events = await run.events;
++  assert.equal(events.at(-1).errorCode, 'codex_mcp_inventory_mismatch');
++  assert.match(events[0].diagnostics.upstreamError.rawReason, /tool_set_mismatch.*checks=2/);
++  assert.doesNotMatch(JSON.stringify(events), /secret-fixture/);
++  assert.equal(run.count('mcpServerStatus/list'), 2);
++  assert.equal(run.count('turn/start'), 0);
++});
++
++const starting = gateway('starting');
++for (const [name, response, reason] of [
++  ['RPC rejection', 'error', 'request_failed'],
++  ['malformed inventory', {}, 'invalid_response'],
++  ['pagination', { ...page(starting), nextCursor: 'secret-fixture' }, 'incomplete_page'],
++  ['missing server', page(), 'missing_server'],
++  ['duplicate server', page(starting, gateway('connected')), 'unexpected_server'],
++  ['extra service', page(starting, { ...starting, name: 'secret-fixture' }), 'unexpected_server'],
++  ['error on a failed server', page({ ...starting, runtimeStatus: 'failed', toolsError: 'secret-fixture' }), 'tools_error'],
++  ['error on an unknown server state', page({ ...starting, runtimeStatus: 'pending', toolsError: 'secret-fixture' }), 'tools_error'],
++  ['error with published tools', page({ ...gateway('connected'), toolsError: 'secret-fixture' }), 'tools_error'],
++  ['error with cached tools', page({ ...starting, tools: { read: {} }, toolsError: 'secret-fixture' }), 'tools_error'],
++  ['error with a non-string code', page({ ...starting, toolsError: true }), 'tools_error'],
++  ['error with a blank message', page({ ...starting, toolsError: '  ' }), 'tools_error'],
++  ['invalid tools', page({ ...starting, tools: null }), 'invalid_inventory'],
++  ['invalid state', page({ ...starting, runtimeStatus: 'secret-fixture' }), 'not_connected'],
++  ['missing tools on a connected server', page({ ...gateway('connected'), tools: {} }), 'tool_set_mismatch'],
++  ['wrong cached tool', page({ ...starting, tools: { 'secret-fixture': {} } }), 'tool_set_mismatch'],
++]) {
++  test('no retry, turn or disclosure for ' + name, async t => {
++    const run = await start(t, n => n === 0 ? response : page(gateway('connected')), {
++      mcpPolicy: [{ name: 'cat-cafe', toolNames: ['read'] }],
++    });
++    const events = await run.events;
++    assert.equal(events.at(-1).errorCode, 'codex_mcp_inventory_mismatch');
++    assert.equal(events[0].diagnostics.upstreamError.rawReason, 'codex_mcp_inventory_mismatch: ' + reason + ' (checks=1)');
++    assert.doesNotMatch(JSON.stringify(events), /secret-fixture/);
++    assert.equal(run.count('mcpServerStatus/list'), 1);
++    assert.equal(run.count('turn/start'), 0);
++  });
++}
++
++for (const mode of ['cancel', 'abort']) {
++  test(mode + ' interrupts a pending inventory retry before any model turn', { timeout: 2000 }, async t => {
++    const nextRead = Promise.withResolvers();
++    const run = await start(t, n => {
++      if (!n) return page(starting);
++      nextRead.resolve();
++      return 'hang';
++    });
++    await nextRead.promise;
++    await run[mode]();
++    assert.deepEqual(await run.events, [{ type: 'done', outcome: 'cancelled' }]);
++    assert.equal(run.count('turn/start'), 0);
++    assert.equal(run.count('turn/interrupt'), 0);
++  });
++
++  test(mode + ' interrupts the delay without a second inventory request', { timeout: 2000 }, async t => {
++    const run = await start(t, n => page(gateway(n ? 'connected' : 'starting')));
++    await run.first;
++    await new Promise(resolve => setImmediate(resolve));
++    await run[mode]();
++    assert.deepEqual(await run.events, [{ type: 'done', outcome: 'cancelled' }]);
++    assert.equal(run.count('mcpServerStatus/list'), 1);
++    assert.equal(run.count('turn/start'), 0);
++  });
++}
++
++test('a server that never finishes starting fails closed within the retry budget', { timeout: 7000 }, async t => {
++  const run = await start(t, () => page(starting));
++  const events = await run.events;
++  assert.equal(events.at(-1).errorCode, 'codex_mcp_inventory_mismatch');
++  assert.match(events[0].diagnostics.upstreamError.rawReason, /startup_timeout/);
++  assert.ok(run.count('mcpServerStatus/list') > 1 && run.count('mcpServerStatus/list') <= 8);
++  assert.equal(run.count('turn/start'), 0);
++});
++
++// Codex can query the tool list through a separate stdio process while the thread starts.
++for (const runtimeStatus of ['starting', 'connected']) {
++  test('an isolated tool-list error during ' + runtimeStatus + ' waits for a fresh exact proof', async t => {
++    const transient = page({ ...starting, runtimeStatus, toolsError: 'secret-fixture' });
++    const mcpPolicy = [{ name: 'cat-cafe', toolNames: ['read'] }];
++    assert.equal(matchesMcpInventory(transient, parseMcpPolicy(mcpPolicy)), false);
++    const run = await start(t, n => n ? page(gateway('connected')) : transient, { mcpPolicy });
++    const events = await run.events;
++    assert.equal(events.at(-1).outcome, 'completed', JSON.stringify(events));
++    assert.equal(run.count('mcpServerStatus/list'), 2);
++    assert.equal(run.count('turn/start'), 1);
++    assert.doesNotMatch(JSON.stringify(events), /secret-fixture/);
++  });
++}
++
++test('a temporary list failure never permits an unapproved tool on a subsequent read', async t => {
++  const run = await start(t, n => n
++    ? page({ ...gateway('connected'), tools: { 'secret-fixture': {} } })
++    : page({ ...starting, runtimeStatus: 'connected', toolsError: 'secret-fixture' }),
++  { mcpPolicy: [{ name: 'cat-cafe', toolNames: ['read'] }] });
++  const events = await run.events;
++  assert.equal(events.at(-1).errorCode, 'codex_mcp_inventory_mismatch');
++  assert.equal(run.count('mcpServerStatus/list'), 2);
++  assert.equal(run.count('turn/start'), 0);
++  assert.doesNotMatch(JSON.stringify(events), /secret-fixture/);
++});
++
++test('optional direct HTTPS servers retain immediate empty-list behavior', async t => {
++  const direct = parseMcpPolicy([{ name: 'external', externalDirect: true }]);
++  for (const runtimeStatus of ['starting', 'connected', 'failed']) {
++    const inventory = page({ name: 'external', runtimeStatus, tools: {}, toolsError: 'secret-fixture' });
++    const checked = await readMcpInventory({ request: async () => inventory }, threadId, direct, t.signal);
++    assert.equal(checked.attempts, 1);
++    assert.deepEqual(checked.tools.get('external'), new Set());
++  }
++});
