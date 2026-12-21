@@ -50,6 +50,11 @@ export function createAgentSessionBindings(directory: string, matchesNativeId: (
     const owner = data?.slice(key.length + 1);
     if (data?.startsWith(`${key}:`) && owner && /^[a-f0-9]{64}$/.test(owner))
       return { matchesAccount: async (account: string) => owner === account };
+    // A corrupt or unsafe marker must never enable fallback to an older owner.
+    const entry = await lstat(join(store.root, key)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (entry) throw new Error('Agent session binding is invalid');
   }
 
   async function record(scope: string, sessionId: string, account?: string): Promise<boolean> {
@@ -69,10 +74,12 @@ export function createAgentSessionBindings(directory: string, matchesNativeId: (
     async open(
       scope: string,
       requestedId: string | undefined,
-      options: { signal: AbortSignal; requireAccount: boolean; expectedAccount?: string },
+      options: { signal: AbortSignal; requireAccount: boolean; expectedAccount?: string; legacyScope?: string },
     ) {
       const saved = requestedId ? await inspect(scope, requestedId) : undefined;
-      if (requestedId && !saved) return;
+      const legacyScope = !saved && options.requireAccount ? options.legacyScope : undefined;
+      const legacy = requestedId && legacyScope ? await inspect(legacyScope, requestedId) : undefined;
+      if (requestedId && !saved && !legacy) return;
       let account: string | undefined;
       let authorized = false;
       return {
@@ -87,16 +94,25 @@ export function createAgentSessionBindings(directory: string, matchesNativeId: (
             (options.expectedAccount && identity !== options.expectedAccount)
           )
             return false;
-          account = createHash('sha256')
-            .update(JSON.stringify([scope, identity]))
-            .digest('hex');
-          authorized = !saved || (await saved.matchesAccount(account));
+          const owner = (key: string) =>
+            createHash('sha256')
+              .update(JSON.stringify([key, identity]))
+              .digest('hex');
+          account = owner(scope);
+          let matches = !saved || (await saved.matchesAccount(account));
+          if (legacy && legacyScope && requestedId) {
+            matches = await legacy.matchesAccount(owner(legacyScope));
+            const current = await inspect(scope, requestedId);
+            if (current) matches = matches && (await current.matchesAccount(account));
+          }
           lifetime.throwIfAborted();
+          authorized = matches;
           return authorized;
         },
         async commit(nativeId: string) {
           options.signal.throwIfAborted();
-          if (options.requireAccount && !authorized) return false;
+          if ((requestedId && nativeId !== requestedId) || (options.requireAccount && !authorized)) return false;
+          // Promote only a verified owner, using the exclusive write in record. Keep the original receipt.
           return Boolean(saved) || record(scope, nativeId, account);
         },
       };
