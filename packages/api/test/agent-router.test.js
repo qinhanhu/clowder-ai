@@ -239,6 +239,93 @@ function createMockAgentService(catId, responseText = 'Hello from mock') {
 
 const tempProjectRoots = [];
 
+describe('Add to conversation', () => {
+  const quote = {
+    v: 1,
+    id: 'ctx-quote-one',
+    kind: 'quote',
+    text: 'A uniquely selected passage',
+    selectionStart: 0,
+    selectionEnd: 27,
+    source: { kind: 'message', threadId: 'thread_quote', messageId: 'msg_source', senderCatId: 'gemini' },
+  };
+  const text = { type: 'text', text: 'Explain this passage' };
+  const image = { type: 'image', url: '/uploads/example.png' };
+  const file = { type: 'file', url: '/uploads/a.txt', fileName: 'a.txt', mimeType: 'text/plain', fileSize: 3 };
+
+  for (const { name, mode, content, uploads, expected } of [
+    {
+      name: 'sends a selection with a question to Gemini',
+      mode: 'serial',
+      content: text.text,
+      uploads: [],
+      expected: [text],
+    },
+    {
+      name: 'sends a standalone selection without native attachments',
+      mode: 'serial',
+      content: '',
+      uploads: [],
+      expected: undefined,
+    },
+    {
+      name: 'preserves image and file order for every parallel target',
+      mode: 'parallel',
+      content: text.text,
+      uploads: [image, file],
+      expected: [text, image, file],
+    },
+  ]) {
+    test(name, async () => {
+      const { AgentRouter } = await import('../dist/domains/cats/services/agents/routing/AgentRouter.js');
+      const { MessageStore } = await import('../dist/domains/cats/services/stores/ports/MessageStore.js');
+      const { buildMessageContentBlocks } = await import('../dist/routes/messages.schema.js');
+      const messageStore = new MessageStore();
+      const services = { gemini: createMockAgentService('gemini'), codex: createMockAgentService('codex') };
+      const targets = mode === 'parallel' ? ['gemini', 'codex'] : ['gemini'];
+      const router = new AgentRouter(
+        await migrateRouterOpts({
+          geminiService: services.gemini,
+          codexService: services.codex,
+          registry: createMockRegistry(),
+          messageStore,
+          threadStore: createMockThreadStore(),
+        }),
+      );
+      const { threadId } = quote.source;
+      const contentBlocks = buildMessageContentBlocks(content, [quote], uploads);
+      const stored = await messageStore.append({
+        from: { kind: 'user', userId: 'owner' },
+        userId: 'owner',
+        content,
+        contentBlocks,
+        mentions: targets,
+        threadId,
+        timestamp: Date.now(),
+      });
+      const { intent } = await router.resolveTargetsAndIntent(content, threadId);
+      const stream = router.routeExecution('owner', content, threadId, stored.id, targets, intent, {
+        contentBlocks,
+        targetDispatchMode: mode,
+      });
+      for await (const message of stream) assert.notEqual(message.type, 'error', message.error);
+      for (const target of targets) {
+        const service = services[target];
+        assert.equal(service.invoke.mock.callCount(), 1);
+        const [prompt, options] = service.invoke.mock.calls[0].arguments;
+        const excerpts = [...prompt.matchAll(/<context_attachments>(.*?)<\/context_attachments>/gs)];
+        assert.deepEqual(
+          excerpts.map((match) => JSON.parse(match[1])),
+          [[quote]],
+        );
+        assert.deepEqual(options.contentBlocks, expected);
+      }
+      const persisted = await messageStore.getById(stored.id);
+      assert.deepEqual(persisted.contentBlocks.find((b) => b.type === 'context_attachment')?.attachment, quote);
+    });
+  }
+});
+
 describe('F322 J3 retired chat-content issue detection', () => {
   for (const entry of ['route', 'routeExecution']) {
     for (const sample of [

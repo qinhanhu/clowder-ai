@@ -1139,16 +1139,16 @@ function isEmptyTerminalLifecycleResponse(message: StoredMessage): boolean {
 }
 
 /**
- * Route content blocks to the target cat.
- * All cats receive the full content blocks including images —
- * each AgentService (Claude/Codex/Gemini) handles image paths
- * via its own CLI bridge (--add-dir / --image / --include-directories).
+ * AgentRouter already serialized context attachments into the prompt. Keep the
+ * stored blocks intact and leave native uploads to each adapter's own checks.
  */
 export function routeContentBlocksForCat(
   _catId: CatId,
   contentBlocks: readonly MessageContent[] | undefined,
 ): readonly MessageContent[] | undefined {
-  return contentBlocks ?? undefined;
+  if (!contentBlocks?.some((block) => block.type === 'context_attachment')) return contentBlocks;
+  const remaining = contentBlocks.filter((block) => block.type !== 'context_attachment');
+  return remaining.length ? remaining : undefined;
 }
 
 /**
