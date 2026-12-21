@@ -1,0 +1,760 @@
+Restore uploaded image reading for Antigravity CLI turns, including read-only and resumed sessions.
+Includes the stable resources and streaming fixes from local.1 and local.2.
+
+Base https://github.com/zts212653/clowder-ai-plugins at e7b08b60c5b902e145987f844654457f2bbd9334
+Apply this cumulative patch alone with git apply from that checkout.
+Run node --test packages/agent-agy/test/*.test.mjs and npm run pack:h9-agents.
+Import only the agent-agy archive and its entry in bundled-agent-archive-inputs.json.
+Run agy-native-accounting-and-outcomes.test.js in the Host to verify image access and recorded input.
+
+diff --git a/packages/agent-agy/agent-adapter-v2.json b/packages/agent-agy/agent-adapter-v2.json
+index 4121cd1..6417c9e 100644
+--- a/packages/agent-agy/agent-adapter-v2.json
++++ b/packages/agent-agy/agent-adapter-v2.json
+@@ -363,6 +363,7 @@
+               "effectGuard": true,
+               "skillMount": "gemini",
+               "approvalBridge": { "providerId": "agy-native", "method": "PreToolUse", "titlePrefix": "AGY 请求执行" },
++              "messageImages": true,
+               "recordPreparedInput": true
+             }
+           },
+@@ -392,6 +393,7 @@
+               },
+               "effectGuard": true,
+               "skillMount": "gemini",
++              "messageImages": true,
+               "recordPreparedInput": true
+             }
+           },
+diff --git a/packages/agent-agy/npm-shrinkwrap.json b/packages/agent-agy/npm-shrinkwrap.json
+index 5f9d947..b80037d 100644
+--- a/packages/agent-agy/npm-shrinkwrap.json
++++ b/packages/agent-agy/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13",
++  "version": "0.2.0-alpha.13.local.3",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-agy",
+-      "version": "0.2.0-alpha.13",
++      "version": "0.2.0-alpha.13.local.3",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-agy/package.json b/packages/agent-agy/package.json
+index 0d2d927..f31694a 100644
+--- a/packages/agent-agy/package.json
++++ b/packages/agent-agy/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13",
++  "version": "0.2.0-alpha.13.local.3",
+   "description": "Adapt native Antigravity CLI and ACP sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-agy/plugin.yaml b/packages/agent-agy/plugin.yaml
+index 0f6203e..2c3b887 100644
+--- a/packages/agent-agy/plugin.yaml
++++ b/packages/agent-agy/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-agy
+-version: 0.2.0-alpha.13
++version: 0.2.0-alpha.13.local.3
+ contractVersion: 0.4.0-candidate.2
+ name: Antigravity
+ icon:
+diff --git a/packages/agent-agy/src/adapter.mjs b/packages/agent-agy/src/adapter.mjs
+index 34a87d7..76af40e 100644
+--- a/packages/agent-agy/src/adapter.mjs
++++ b/packages/agent-agy/src/adapter.mjs
+@@ -6,9 +6,9 @@ import { streamAgyAcpTurn } from './acp-turn.mjs';
+ import {
+   encodeAgyStreamJsonUserMessage,
+   parseAgyStreamJsonLine,
+-  summarizeAgyStreamJsonTurn,
++  createAgyStreamJsonTurn,
+ } from './agy-stream-json-parser.mjs';
+-import { agyMcpToolName } from './agy-stream-json-fields.mjs';
++import { AgyNativeProgress } from './native-progress.mjs';
+ import { inspectAgyNativeProcess, readAgyNativeRecord, runAgyNativeProcess } from './native-process.mjs';
+ import { parseAgyCliUsageWindows } from './quota.mjs';
+
+@@ -320,6 +320,8 @@ function create() {
+             if (session.nativeSessionId)
+               args.push('--conversation', session.nativeSessionId);
+             const events = [];
++            const accumulator = createAgyStreamJsonTurn();
++            const progress = new AgyNativeProgress();
+             const checkpoints = new Set();
+             let initConversationId;
+             let hasTerminalResult = false;
+@@ -342,7 +344,7 @@ function create() {
+                 }, signal);
+               for await (const frame of stream) {
+                 if (frame.kind === 'exit') {
+-                  const turn = summarizeAgyStreamJsonTurn(events, (error) =>
++                  const turn = accumulator.summarize((error) =>
+                     deniedTerminalPatterns.some((pattern) => pattern.test(error)),
+                   );
+                   const terminal = events.at(-1);
+@@ -358,26 +360,10 @@ function create() {
+                   const success = cleanExit && (turn.outcome === 'ok' || unconfirmed);
+                   const denialExplanation = cleanExit && turn.outcome === 'denied' && associatedResponse && turn.finalText.trim();
+                   if (!signal.aborted) {
+-                    for (const call of turn.toolCalls) {
+-                      const callId = 'agy-step-' + call.stepIndex;
+-                      const mcpName = agyMcpToolName(call.toolName, call.parameters);
+-                      const args = call.parameters.Arguments;
+-                      const toolInput = mcpName && args && typeof args === 'object' && !Array.isArray(args)
+-                        ? args
+-                        : call.parameters;
+-                      yield { type: 'tool_call', callId, name: mcpName ?? call.toolName.slice(0, 512), input: toolInput };
+-                      const status = call.errorMessage || call.state === 'ERROR' ? 'error' : call.state === 'DONE' ? 'ok' : 'unknown';
+-                      const output = [call.output, call.errorMessage && !call.output?.includes(call.errorMessage) ? call.errorMessage : '']
+-                        .filter(Boolean)
+-                        .join('\n\n');
+-                      yield {
+-                        type: 'tool_result', callId, status,
+-                        ...(output ? { output: output.slice(0, 8192) } : {}),
+-                      };
+-                    }
++                    for (const call of turn.toolCalls) yield* progress.tool(call, true);
+                     if (success || denialExplanation) {
+                       if (unconfirmed) yield { type: 'status', detail: 'AGY 部分步骤身份未确认，已保留完整回复。' };
+-                      yield { type: 'output', text: turn.finalText };
++                      yield* progress.finalText(turn.finalText);
+                     }
+                   }
+                   // The result frame reports cumulative session usage. Only steps account for this turn.
+@@ -464,7 +450,15 @@ function create() {
+                     },
+                   };
+                 }
++                const step = accumulator.observe(event);
+                 events.push(event);
++                // Only the planned CLI validates the launch, init and frozen input.
++                // Legacy replay and ACP keep their existing delivery contracts.
++                if (
++                  step && session.carrier === 'cli' && !hasTerminalResult &&
++                  currentConversationId && initConversationId === currentConversationId &&
++                  event.conversationId === currentConversationId
++                ) yield* progress.step(event, step.call);
+               }
+             } finally {
+               turns.delete(input.sessionId);
+diff --git a/packages/agent-agy/src/agy-stream-json-parser.mjs b/packages/agent-agy/src/agy-stream-json-parser.mjs
+index 64b04f3..97535fa 100644
+--- a/packages/agent-agy/src/agy-stream-json-parser.mjs
++++ b/packages/agent-agy/src/agy-stream-json-parser.mjs
+@@ -266,7 +266,7 @@ function decideOutcome(result, deniedActions, anomalies, finalText) {
+   if (deniedActions.length > 0) return 'denied';
+   return finalText.trim() === '' ? 'empty' : 'ok';
+ }
+-function accumulateTurn(events) {
++export function createAgyStreamJsonTurn() {
+   const state = {
+     evidence: new AgyStepEvidence(),
+     toolCalls: new Map(),
+@@ -280,7 +280,7 @@ function accumulateTurn(events) {
+     lastStepIndex: null,
+     result: null,
+   };
+-  for (const event of events) {
++  function observe(event) {
+     if (event.kind === 'result') state.anomalies.push(...event.anomalies);
+     if (event.kind === 'unknown') {
+       state.unknownEvents.push(event.event);
+@@ -291,12 +291,20 @@ function accumulateTurn(events) {
+     } else if (event.kind === 'result') {
+       state.result = event;
+       state.conversationId ??= event.conversationId || null;
+-    } else if (event.kind === 'step') absorbStep(state, event);
++    } else if (event.kind === 'step') {
++      absorbStep(state, event);
++      // Live progress and terminal accounting must agree on step and MCP identity.
++      if (!state.anomalies.length) return { call: state.toolCalls.get(event.stepIndex) };
++    }
+   }
+-  return state;
++  return { observe, summarize: (policy) => summarizeTurn(state, policy) };
+ }
+ export function summarizeAgyStreamJsonTurn(events, terminalPolicyRejected) {
+-  const state = accumulateTurn(events);
++  const turn = createAgyStreamJsonTurn();
++  for (const event of events) turn.observe(event);
++  return turn.summarize(terminalPolicyRejected);
++}
++function summarizeTurn(state, terminalPolicyRejected) {
+   const {
+     result,
+     conversationId,
+diff --git a/packages/agent-agy/src/native-cli/agy-native-resources.ts b/packages/agent-agy/src/native-cli/agy-native-resources.ts
+new file mode 100644
+index 0000000..61828cb
+--- /dev/null
++++ b/packages/agent-agy/src/native-cli/agy-native-resources.ts
+@@ -0,0 +1,72 @@
++import { createHash } from 'node:crypto';
++import {
++  lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync,
++} from 'node:fs';
++import { basename, join, resolve } from 'node:path';
++
++type Resources = {
++  profileHome: string;
++  runHome: string;
++  scope: readonly unknown[];
++  links: Record<string, string>;
++  rulePaths: readonly string[];
++};
++
++// The CLI includes discovered paths verbatim in its system instruction. Keep
++// exactly these two resources stable, never the HOME, MCP settings or hooks.
++export function publishNativeResources({ profileHome, runHome, scope, links, rulePaths }: Resources) {
++  const config = join(runHome, '.gemini', 'config');
++  const parent = join(profileHome, '.gemini', 'config');
++
++  function publish(kind: 'skills' | 'rules', entries: [string, string][]) {
++    const manifest = join(config, `${kind}.json`);
++    if (!entries.length) {
++      writeFileSync(manifest, '{"entries":[]}', { flag: 'wx', mode: 0o600 });
++      return;
++    }
++    const key = createHash('sha256').update(JSON.stringify([scope, kind, entries])).digest('hex');
++    const destination = join(parent, `cat-cafe-${kind}-${key}`);
++    const stage = join(runHome, `staged-${kind}`);
++    if (kind === 'rules') {
++      // Manifests are additive. Remove this run's default discovery path even
++      // when reusing a published generation, so rules aren't loaded twice.
++      renameSync(join(config, 'rules'), stage);
++    }
++    if (!lstatSync(destination, { throwIfNoEntry: false })) {
++      if (kind === 'skills') {
++        mkdirSync(stage, { mode: 0o700 });
++        for (const [name, target] of entries) {
++          symlinkSync(target, join(stage, name), process.platform === 'win32' ? 'junction' : 'dir');
++        }
++      }
++      // The private run and profile share a filesystem. A concurrent publisher
++      // can win the rename; never mutate its files or acquire an account lock.
++      try {
++        renameSync(stage, destination);
++      } catch (error) {
++        if (!lstatSync(destination, { throwIfNoEntry: false })) throw error;
++      }
++    }
++    const dir = lstatSync(destination);
++    if (!dir.isDirectory() || !privateMode(dir.mode) || readdirSync(destination).length !== entries.length) {
++      throw new Error('Invalid native resource directory');
++    }
++    for (const [name, expected] of entries) {
++      const path = join(destination, name);
++      const stat = lstatSync(path);
++      const matches = kind === 'skills'
++        ? stat.isSymbolicLink() && resolve(destination, readlinkSync(path)) === expected
++        : stat.isFile() && stat.nlink === 1 && privateMode(stat.mode) && readFileSync(path, 'utf8') === expected;
++      if (!matches) throw new Error('Native resource changed outside the host');
++    }
++    writeFileSync(manifest, JSON.stringify({ entries: [{ path: destination }] }), { flag: 'wx', mode: 0o600 });
++  }
++
++  publish('skills', Object.keys(links).sort().map((name) => [name, links[name]]));
++  publish('rules', rulePaths.map((path) => [basename(path), readFileSync(path, 'utf8')]));
++}
++
++// Windows inherits the private ACL of the host-created run directory.
++function privateMode(mode: number): boolean {
++  return process.platform === 'win32' || (mode & 0o077) === 0;
++}
+diff --git a/packages/agent-agy/src/native-cli/agy-native-skills.ts b/packages/agent-agy/src/native-cli/agy-native-skills.ts
+index 7c11fa5..706090d 100644
+--- a/packages/agent-agy/src/native-cli/agy-native-skills.ts
++++ b/packages/agent-agy/src/native-cli/agy-native-skills.ts
+@@ -78,15 +78,14 @@ function publishSkillPointer(target: string, destination: string, previous: stri
+ }
+
+ /** Project/global mounted skills remain the authority; this is only AGY's profile-local view. */
+-export function materializeAgyNativeSkills(input: {
+-  profileHome: string;
++type SkillSources = {
+   workspace: string;
+   candidates: readonly string[];
+-  /** A run owns config/skills; the account data directory must not gain a run-specific alias. */
+-  canonicalOnly?: boolean;
+   /** Also mount safe workspace-local `.agents/skills` when `--add-dir workspace` is omitted. */
+   includeWorkspaceAgentsSkills?: boolean;
+-}): string[] {
++};
++
++export function resolveAgyNativeSkills(input: SkillSources) {
+   const links: Record<string, string> = {};
+   const readableRoots: string[] = [];
+   for (const candidate of input.candidates) {
+@@ -118,6 +117,14 @@ export function materializeAgyNativeSkills(input: {
+       }
+     }
+   }
++  return { links, readableRoots: [...new Set(readableRoots)] };
++}
++
++export function materializeAgyNativeSkills(input: SkillSources & {
++  profileHome: string;
++  canonicalOnly?: boolean;
++}): string[] {
++  const { links, readableRoots } = resolveAgyNativeSkills(input);
+   // CLI 1.3.5 migrates its documented legacy skills path into config/skills
+   // on first boot. Publish at that canonical location and retain only its alias.
+   const parent = join(input.profileHome, '.gemini', 'config');
+@@ -174,7 +181,7 @@ export function materializeAgyNativeSkills(input: {
+   } else writeFileSync(receiptPath, body, { mode: 0o600, flag: 'wx' });
+   publishSkillPointer(snapshot, destination, published, emptyBootstrap);
+   if (!input.canonicalOnly) publishSkillPointer(destination, legacy, publishedAlias, emptyLegacy);
+-  return [...new Set(readableRoots)];
++  return readableRoots;
+ }
+
+ /** Retire only the previous host-published alias before concurrent views are introduced. */
+diff --git a/packages/agent-agy/src/native-helper.mjs b/packages/agent-agy/src/native-helper.mjs
+index 2047c1b..9565c7a 100644
+--- a/packages/agent-agy/src/native-helper.mjs
++++ b/packages/agent-agy/src/native-helper.mjs
+@@ -1,8 +1,8 @@
+ import { spawn } from 'node:child_process';
+ import { createHash } from 'node:crypto';
+ import { once } from 'node:events';
+-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+-import { dirname, isAbsolute, join } from 'node:path';
++import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
++import { basename, dirname, isAbsolute, join } from 'node:path';
+ import { pathToFileURL, fileURLToPath } from 'node:url';
+ import { readNdjson } from '../../acp-runtime-utils/src/ndjson.mjs';
+ import { inspectAgyAcp, readAgyAcpHistory, runAgyAcpHelper } from './native-acp-helper.mjs';
+@@ -11,7 +11,8 @@ import { prepareAgyNativeKeychain } from './native-cli/agy-native-keychain.ts';
+ import { buildAgyNativePolicy, discoverAdmittedWorkspaceCustomizations, preflightAgyNativeWorkspace } from './native-cli/agy-native-policy.ts';
+ import { createAgyNativeRunProfile } from './native-cli/agy-native-run-profile.ts';
+ import { materializeAgyNativeSettings } from './native-cli/agy-native-settings.ts';
+-import { materializeAgyNativeSkills, retireAgyNativeLegacySkillAlias } from './native-cli/agy-native-skills.ts';
++import { resolveAgyNativeSkills, retireAgyNativeLegacySkillAlias } from './native-cli/agy-native-skills.ts';
++import { publishNativeResources } from './native-cli/agy-native-resources.ts';
+ import {
+   escapePowerShellSingleQuotedLiteral,
+   windowsPowerShellPath,
+@@ -144,6 +145,43 @@ async function writeRecord(value) {
+   if (!process.stdout.write(JSON.stringify(value) + '\n')) await once(process.stdout, 'drain');
+ }
+
++// The Host owns the lifetime of runHome and verifies the bytes before launch.
++// Never grant access to its other files (credentials, MCP and approval state).
++function stageTurnImages({ runHome, messageImagePaths }) {
++  if (!messageImagePaths?.length) return {};
++  const directory = join(runHome, 'message-images');
++  mkdirSync(directory, { mode: 0o700 });
++  const references = messageImagePaths.map((path, index) => {
++    const name = basename(path);
++    if (path !== join(runHome, name) || !/^[0-4]\.(png|jpg|jpeg|gif|webp)$/.test(name) ||
++        !name.startsWith(index + '.') || !lstatSync(path).isFile())
++      throw new Error('Invalid Antigravity turn image');
++    const file = join(directory, name);
++    renameSync(path, file);
++    return 'image file for read_file: ' + JSON.stringify(file);
++  });
++  return {
++    directory,
++    promptSuffix: '\n\n[User attachments — read each image with read_file before answering]\n' + references.join('\n'),
++  };
++}
++
++// Only the signed CLI user frame is sent on this stream. Its UTF-8 JSON may span chunks.
++async function* imageInput(stream, prompt, suffix) {
++  let frame;
++  for await (const record of readNdjson(stream)) {
++    if (frame) throw new Error('Multiple Antigravity image inputs');
++    const parts = record?.message?.content;
++    if (record?.event !== 'user' || record.message?.role !== 'user' ||
++        !Array.isArray(parts) || parts.length !== 1 || parts[0]?.type !== 'text' || parts[0].text !== prompt)
++      throw new Error('Unexpected Antigravity image input');
++    frame = record;
++  }
++  if (!frame) throw new Error('Missing Antigravity image input');
++  frame.message.content[0].text += suffix;
++  yield JSON.stringify(frame) + '\n';
++}
++
+ async function runTurn(input, profile) {
+   const { profileHome, runHome, hostHome, role, model, workspace, fileAccount, readOnly, nativeSessionId } = input;
+   const { autoApprove, fields } = profile;
+@@ -174,12 +212,18 @@ async function runTurn(input, profile) {
+     throw new Error('Antigravity workspace executable configuration is not admitted');
+   installGuard(autoApprove ? { ...input, approvalBridgeFile: undefined } : input, allowWrites);
+   writeMcpConfiguration(runHome, readOnly ? undefined : input.mcpConfiguration);
+-  const skillDirectories = materializeAgyNativeSkills({
+-    profileHome: runHome, workspace, candidates: input.skillMounts, canonicalOnly: true,
+-    includeWorkspaceAgentsSkills: defaultAgent,
++  const { links, readableRoots: skillDirectories } = resolveAgyNativeSkills({
++    workspace, candidates: input.skillMounts, includeWorkspaceAgentsSkills: defaultAgent,
++  });
++  publishNativeResources({
++    profileHome, runHome, links, rulePaths: agent.rulePaths,
++    scope: [role, workspace, readOnly, policy.permissionMode, fileAccount?.directory,
++      fileAccount?.accountRevision, fileAccount?.credentialVersion],
+   });
++  const images = stageTurnImages(input);
+   const cwd = realpathSync('.');
+   await writeRecord({
++    ...(images.promptSuffix && { promptSuffix: images.promptSuffix }),
+     event: 'launch_prepared', cwd, model: effectiveModel, permissionMode: policy.permissionMode,
+     agentName: defaultAgent ? undefined : agent.agentName, nativeInstructions: agent.nativeInstructionBody,
+   });
+@@ -188,6 +232,7 @@ async function runTurn(input, profile) {
+   const child = spawn(input.command, [
+     ...input.args, '--gemini_dir=' + run.geminiDir, '--app_data_dir=' + run.appDataDir,
+     ...(!defaultAgent ? [workspace, ...skillDirectories].flatMap((root) => ['--add-dir', root]) : []),
++    ...(images.directory ? ['--add-dir', images.directory] : []),
+     ...policy.cliArgs, '--settings', settingsPath,
+     ...(!defaultAgent ? ['--agent', agent.agentName] : []), '--model', effectiveModel,
+     ...(effort ? ['--effort', effort] : []), '--input-format', 'stream-json', '--output-format', 'stream-json',
+@@ -215,16 +260,20 @@ async function runTurn(input, profile) {
+       first = false;
+       // The Host releases its frozen input after the Worker verifies init and records F299.
+       // Write the matching historical sidecar before forwarding that input to the native CLI.
+-      const chunks = process.stdin[Symbol.asyncIterator]();
+-      const initial = await chunks.next();
+-      if (!initial.done && !nativeSessionId) {
+-        const { file, exists } = bindingPath(profileHome, record.conversation_id, true);
+-        if (exists) throw new Error('Antigravity replaced its fresh conversation');
+-        writeFileSync(file, agent.l0Hash, { flag: 'wx', mode: 0o600 });
++      const stdin = images.promptSuffix ? imageInput(process.stdin, input.prompt, images.promptSuffix) : process.stdin;
++      const chunks = stdin[Symbol.asyncIterator]();
++      try {
++        const initial = await chunks.next();
++        if (!initial.done && !nativeSessionId) {
++          const { file, exists } = bindingPath(profileHome, record.conversation_id, true);
++          if (exists) throw new Error('Antigravity replaced its fresh conversation');
++          writeFileSync(file, agent.l0Hash, { flag: 'wx', mode: 0o600 });
++        }
++        if (!initial.done) child.stdin.write(initial.value);
++        for await (const chunk of { [Symbol.asyncIterator]: () => chunks }) child.stdin.write(chunk);
++      } finally {
++        child.stdin.end();
+       }
+-      if (!initial.done) child.stdin.write(initial.value);
+-      for await (const chunk of { [Symbol.asyncIterator]: () => chunks }) child.stdin.write(chunk);
+-      child.stdin.end();
+     }
+   }
+   const [code] = await closed;
+diff --git a/packages/agent-agy/src/native-process.mjs b/packages/agent-agy/src/native-process.mjs
+index f628352..e0bcbf7 100644
+--- a/packages/agent-agy/src/native-process.mjs
++++ b/packages/agent-agy/src/native-process.mjs
+@@ -31,6 +31,7 @@ export async function* runAgyNativeProcess(child, expected, signal, recordPrepar
+       if (typeof value?.event !== 'string' || !value.event.trim()) {
+         throw new Error('AGY native stream contains an unrecognized or malformed event envelope');
+       }
++      if (value.event === 'launch_failed') throw new Error('Antigravity helper failed');
+       if (value.event === 'launch_prepared' && recordPreparedInput && !prepared && !bound) {
+         prepared = value;
+         continue;
+@@ -51,7 +52,10 @@ export async function* runAgyNativeProcess(child, expected, signal, recordPrepar
+           (init.tools !== undefined && (!Array.isArray(init.tools) || init.tools.some((tool) => typeof tool !== 'string' || !tool.trim())))
+         ) throw new Error('AGY native init disagrees with the admitted session, agent, cwd, model, permission mode, or tool list');
+         bound = sessionId;
+-        if (recordPreparedInput) await recordPreparedInput({ nativeInstructions: prepared.nativeInstructions }, signal);
++        if (recordPreparedInput) await recordPreparedInput({
++          nativeInstructions: prepared.nativeInstructions,
++          ...(prepared.promptSuffix && { promptSuffix: prepared.promptSuffix }),
++        }, signal);
+         yield { kind: 'record', value };
+         signal.throwIfAborted();
+         await child.writeFrozenInput();
+diff --git a/packages/agent-agy/src/native-progress.mjs b/packages/agent-agy/src/native-progress.mjs
+new file mode 100644
+index 0000000..05bf1d0
+--- /dev/null
++++ b/packages/agent-agy/src/native-progress.mjs
+@@ -0,0 +1,58 @@
++import { agyMcpToolName } from './agy-stream-json-fields.mjs';
++
++// Presentation only. The complete stream and process exit still decide outcome and usage.
++export class AgyNativeProgress {
++  #started = new Set();
++  #finished = new Set();
++  #closedResponses = new Set();
++  #text = '';
++
++  *step(event, call) {
++    if (call) {
++      yield* this.tool(call);
++      return;
++    }
++    // Only public assistant text belongs in the chat. Never forward user/system
++    // messages, diagnostics, hidden reasoning or the raw stream envelope.
++    if (event.stepType !== 'agent_response' || this.#closedResponses.has(event.stepIndex)) return;
++    if (event.state !== 'ACTIVE' && event.state !== 'DONE') return;
++    if (event.state === 'DONE') this.#closedResponses.add(event.stepIndex);
++    if (event.textDelta) {
++      this.#text += event.textDelta;
++      yield { type: 'output', text: event.textDelta };
++    }
++  }
++
++  *tool(call, terminal = false) {
++    const callId = 'agy-step-' + call.stepIndex;
++    if (this.#finished.has(callId)) return;
++    const complete = call.state === 'DONE' || call.state === 'ERROR';
++    if (!this.#started.has(callId)) {
++      const mcpName = agyMcpToolName(call.toolName, call.parameters);
++      // The MCP wrapper can precede its identity. Never publish a placeholder ID.
++      if (!terminal && !complete && call.toolName === 'call_mcp_tool' && !mcpName) return;
++      const args = call.parameters.Arguments;
++      const input = mcpName && args && typeof args === 'object' && !Array.isArray(args)
++        ? args
++        : call.parameters;
++      this.#started.add(callId);
++      yield { type: 'tool_call', callId, name: mcpName ?? call.toolName.slice(0, 512), input };
++    }
++    if (!complete && !terminal) return;
++    this.#finished.add(callId);
++    const status = call.errorMessage || call.state === 'ERROR' ? 'error' : complete ? 'ok' : 'unknown';
++    const output = [call.output, call.errorMessage && !call.output?.includes(call.errorMessage) ? call.errorMessage : '']
++      .filter(Boolean)
++      .join('\n\n');
++    yield { type: 'tool_result', callId, status, ...(output ? { output: output.slice(0, 8192) } : {}) };
++  }
++
++  *finalText(snapshot) {
++    if (snapshot === this.#text) return;
++    if (snapshot.startsWith(this.#text)) {
++      yield { type: 'output', text: snapshot.slice(this.#text.length) };
++    } else {
++      yield { type: 'output', text: snapshot, textMode: 'replace' };
++    }
++  }
++}
+diff --git a/packages/agent-agy/test/native-helper.test.mjs b/packages/agent-agy/test/native-helper.test.mjs
+index 75848fa..3c851ff 100644
+--- a/packages/agent-agy/test/native-helper.test.mjs
++++ b/packages/agent-agy/test/native-helper.test.mjs
+@@ -63,9 +63,10 @@ async function nativeFixture(t, { managed = false, readOnly = true } = {}) {
+     }));
+     const init = { agent: read("--agent"), cwd: process.cwd(), model, permission_mode: "request-review" };
+     console.log(JSON.stringify({ event: "init", conversation_id: conversation, init }));
+-    let input = "";
+-    for await (const chunk of process.stdin) input += chunk;
+-    if (JSON.parse(input).message.content[0].text !== "fixture request") process.exitCode = 1;
++    const frame = JSON.parse(Buffer.concat(await Array.fromAsync(process.stdin)).toString("utf8"));
++    const text = frame.message.content[0].text;
++    writeFileSync(join(dirname(gemini), 'request.json'), JSON.stringify({ args, text }));
++    if (!text.startsWith("fixture request")) process.exitCode = 1;
+     else console.log(JSON.stringify({
+       event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "fixture response" },
+     }));
+@@ -73,9 +74,15 @@ async function nativeFixture(t, { managed = false, readOnly = true } = {}) {
+
+   const helper = fileURLToPath(new URL('../src/native-helper.mjs', import.meta.url));
+   let launches = 0;
+-  async function launch(action, nativeSessionId, mcpConfiguration) {
++  async function launch(action, nativeSessionId, mcpConfiguration, images = []) {
+     const runHome = join(profileHome, '.cat-cafe-native-runs', 'fixture-run-' + launches++);
+     await mkdir(runHome, { recursive: true, mode: 0o700 });
++    const prompt = 'fixture request' + (images.length ? '用户'.repeat(30000) : '');
++    const messageImagePaths = await Promise.all(images.map(async (image, i) => {
++      const path = join(runHome, i + '.png');
++      await writeFile(path, image, { mode: 0o600 });
++      return path;
++    }));
+     const inputFile = join(runHome, 'input.json');
+     await writeFile(inputFile, JSON.stringify({
+       args: [fixture], command: process.execPath, workspace, profileHome, runHome, hostHome,
+@@ -83,7 +90,7 @@ async function nativeFixture(t, { managed = false, readOnly = true } = {}) {
+       instructions: '# Fixture identity', brand: { name: 'fixture-brand', displayName: 'Fixture Brand' },
+       profileSettings: { 'agyProfile.enabled': true, 'agyProfile.carrier': 'native', 'agyProfile.model': 'gemini-4-neon-high' },
+       executionPreferences: { clientId: 'google', carrier: 'cli', nativeAuthentication: !managed },
+-      readOnly, nativeSessionId, mcpConfiguration,
++      readOnly, nativeSessionId, mcpConfiguration, prompt, messageImagePaths,
+       ...(credentialHome && { fileAccount: { directory: credentialHome } }),
+     }), { mode: 0o600 });
+     const child = spawn(process.execPath, [helper, action], {
+@@ -102,7 +109,8 @@ async function nativeFixture(t, { managed = false, readOnly = true } = {}) {
+         async writeFrozenInput() {
+           assert.equal(sent, false);
+           sent = true;
+-          child.stdin.write('{"event":"user","message":{"role":"user","content":[{"type":"text","text":"fixture request"}]}}\n');
++          const frame = { event: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] } };
++          child.stdin.write(JSON.stringify(frame) + '\n');
+         },
+         async endInput() { child.stdin.end(); },
+         async terminate() {
+@@ -199,3 +207,39 @@ test('signed CLI helper preserves plugin MCP aliases and managed priority in eit
+     assert.ok(Object.keys(config.mcpServers).filter((name) => name.startsWith('p_')).every((name) => name.length <= 17));
+   }
+ });
++
++test('read-only CLI preserves a split UTF-8 prompt and loads only the images of each resumed turn', async (t) => {
++  const { launch } = await nativeFixture(t, { managed: true, readOnly: true });
++  let nativeSessionId;
++  const seen = new Set();
++  for (const images of [['first'], ['a', 'b', 'c', 'd', 'e'], []]) {
++    const { child, runHome } = await launch('turn', nativeSessionId, undefined, images);
++    let prepared;
++    const frames = await Array.fromAsync(runAgyNativeProcess(child, { nativeSessionId }, t.signal, (value) => {
++      prepared = value;
++    }));
++    assert.deepEqual(frames.at(-1), { kind: 'exit', code: 0 });
++    nativeSessionId = 'fixture-conversation';
++    const { args, text } = JSON.parse(await readFile(join(runHome, 'request.json'), 'utf8'));
++    const mounts = args.flatMap((v, i) => v === '--add-dir' ? [args[i + 1]] : []);
++    assert.ok(!mounts.includes(runHome));
++    for (const root of seen) assert.ok(!mounts.includes(root));
++    if (!images.length) {
++      assert.equal(text, 'fixture request');
++      assert.equal(prepared.promptSuffix, undefined);
++      continue;
++    }
++    const root = mounts.find((dir) => text.includes(JSON.stringify(join(dir, '0.png'))));
++    assert.ok(root && dirname(root) === runHome);
++    seen.add(root);
++    assert.equal(text, 'fixture request' + '用户'.repeat(30000) + prepared.promptSuffix);
++    let previous = -1;
++    for (const [index, image] of images.entries()) {
++      const path = join(root, index + '.png');
++      assert.equal(await readFile(path, 'utf8'), image);
++      const at = text.indexOf(JSON.stringify(path));
++      assert.ok(at > previous);
++      previous = at;
++    }
++  }
++});
+diff --git a/packages/agent-agy/test/native-process.test.mjs b/packages/agent-agy/test/native-process.test.mjs
+index a0f1d3c..9a5ad43 100644
+--- a/packages/agent-agy/test/native-process.test.mjs
++++ b/packages/agent-agy/test/native-process.test.mjs
+@@ -152,3 +152,25 @@ for (const [name, frames, writes] of [
+     assert.equal(retired, true);
+   });
+ }
++
++test('a helper input failure after init terminates the CLI without waiting for its exit', async (t) => {
++  const exit = Promise.withResolvers();
++  let terminated = false;
++  const child = {
++    stdout: (async function* () {
++      yield Buffer.from(JSON.stringify(init) + '\n');
++      yield Buffer.from('{"event":"launch_failed","code":"native_launch_unavailable"}\n');
++      assert.fail('continued reading from a failed helper');
++    })(),
++    stderr: [],
++    exit: (async function* () { yield await exit.promise; })(),
++    async writeFrozenInput() {},
++    async endInput() {},
++    async terminate() {
++      terminated = true;
++      exit.resolve({ code: 1 });
++    },
++  };
++  await assert.rejects(Array.fromAsync(runAgyNativeProcess(child, expected, t.signal)), /Antigravity helper failed/);
++  assert.equal(terminated, true);
++});
+diff --git a/packages/agent-agy/test/native-progress.test.mjs b/packages/agent-agy/test/native-progress.test.mjs
+new file mode 100644
+index 0000000..b8d963a
+--- /dev/null
++++ b/packages/agent-agy/test/native-progress.test.mjs
+@@ -0,0 +1,91 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import plugin from '../src/adapter.mjs';
++
++const nativeSessionId = 'resume-fixture';
++const step = (step_index, step_type, state, extra) => ({
++  event: 'step_update',
++  step_update: { conversation_id: nativeSessionId, step_index, step_type, state, ...extra },
++});
++const text = (state, text_delta) => step(4, 'agent_response', state, { text_delta });
++const tool = (index, state, output) =>
++  step(index, 'tool', state, { tool_name: 'read_file', tool_info: { output } });
++const result = (response, status = 'SUCCESS') => ({
++  event: 'result', result: { conversation_id: nativeSessionId, status, response },
++});
++
++async function replay(frames, code = 0) {
++  const { actions } = plugin.create().start();
++  const session = { sessionId: 'host', instructions: 'fixture', resume: { nativeSessionId } };
++  let sent = 0;
++  const line = (record) => Buffer.from(JSON.stringify(record) + '\n');
++  const context = {
++    signal: AbortSignal.timeout(5000),
++    nativeRuntime: {
++      async prepare() { return { carrier: 'cli' }; },
++      async recordPreparedInput() {},
++      async openProcess({ planId }) {
++        const child = { stderr: [], exit: [{ code: 0, signal: null }], async terminate() {} };
++        if (planId === 'native-cli-open') {
++          return { ...child, stdout: [line({ event: 'binding', nativeSessionId })] };
++        }
++        assert.equal(planId, 'native-cli-turn');
++        return {
++          ...child,
++          stdout: (async function* () {
++            yield line({ event: 'launch_prepared', agentName: 'fixture', cwd: '/test', nativeInstructions: 'test' });
++            yield line({ event: 'init', conversation_id: nativeSessionId, init: { agent: 'fixture', cwd: '/test' } });
++            for (const frame of frames) { sent++; yield line(frame); }
++          })(),
++          exit: [{ code, signal: null }], async writeFrozenInput() {}, async endInput() {},
++        };
++      },
++    },
++  };
++  assert.equal((await actions.openSession(session, context)).ok, true);
++  const events = [];
++  for await (const message of actions.startTurn({ ...session, invocationId: 'turn', prompt: 'test' }, context)) {
++    events.push({ sent, ...message });
++  }
++  return events;
++}
++
++test('resumed CLI streams each verified response delta before accepting more input, without final echo', async () => {
++  const events = await replay([
++    step(0, 'user_input', 'DONE', { text_delta: 'user' }),
++    step(1, 'system_message', 'DONE', { text_delta: 'system' }),
++    step(2, 'error_message', 'DONE', { text_delta: 'diagnostic' }),
++    text('ACTIVE', '你'), text('DONE', '好'), text('DONE', '好'), result('你好'),
++  ]);
++  assert.deepEqual(events.filter(e => e.type === 'output'), [
++    { sent: 4, type: 'output', text: '你' }, { sent: 5, type: 'output', text: '好' },
++  ]);
++  assert.equal(events.at(-1).outcome, 'completed');
++});
++
++test('reconciles snapshots and never publishes a failed terminal response or late delta', async () => {
++  const output = async (...args) => (await replay(...args)).filter(e => e.type === 'output');
++  assert.deepEqual(await output([text('ACTIVE', 'A'), result('AB')]), [
++    { sent: 1, type: 'output', text: 'A' }, { sent: 2, type: 'output', text: 'B' },
++  ]);
++  assert.deepEqual(await output([text('ACTIVE', 'A'), result('B')]), [
++    { sent: 1, type: 'output', text: 'A' }, { sent: 2, type: 'output', text: 'B', textMode: 'replace' },
++  ]);
++  assert.deepEqual(await output([result('private', 'ERROR'), text('ACTIVE', 'late')]), []);
++  assert.deepEqual(await output([result('private')], 1), []);
++  assert.deepEqual(await output([result('one'), result('two')]), []);
++  await assert.rejects(replay([step(1, 'agent_response', 'ACTIVE', {
++    conversation_id: 'foreign', text_delta: 'wrong thread',
++  })]), /Unexpected Antigravity/);
++});
++
++test('interleaved tool results stay paired; pending calls settle once on exit', async () => {
++  const events = await replay([
++    tool(1, 'ACTIVE'), tool(1, 'ACTIVE'), tool(2, 'ACTIVE'), tool(2, 'DONE', 'ok'),
++    tool(1, 'ERROR', 'failed'), tool(2, 'DONE', 'ok'), tool(3, 'ACTIVE'), result('done'),
++  ]);
++  assert.deepEqual(events.filter(e => e.callId).map(e => [e.sent, e.callId, e.status ?? 'start']), [
++    [1, 'agy-step-1', 'start'], [3, 'agy-step-2', 'start'], [4, 'agy-step-2', 'ok'],
++    [5, 'agy-step-1', 'error'], [7, 'agy-step-3', 'start'], [8, 'agy-step-3', 'unknown'],
++  ]);
++});

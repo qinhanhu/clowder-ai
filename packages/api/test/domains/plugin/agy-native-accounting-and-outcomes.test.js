@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { catRegistry } from '@cat-cafe/shared';
@@ -58,7 +59,7 @@ async function prepareAccountCli(t, lines) {
   });
   assert.equal(binding.executionAccount?.accountRef, accountRef);
   assert.ok(binding.resolvedAccount?.agy);
-  return (id, observe) =>
+  return (id, observe, options = {}) =>
     Array.fromAsync(
       fixture.service('gemini').invoke('fixture', {
         hostSessionId: `fixture-session-${id}`,
@@ -69,6 +70,7 @@ async function prepareAccountCli(t, lines) {
         executionPreferences: binding.executionPreferences,
         nativeFileAccount: binding.resolvedAccount.agy,
         beforeProviderLaunch: async (prepared) => assert.ok(prepared.nativeInstructions.length),
+        ...options,
         signal: t.signal,
       }),
       async (message) => {
@@ -77,6 +79,48 @@ async function prepareAccountCli(t, lines) {
       },
     );
 }
+
+test('managed AGY CLI reads only this turn’s verified image and records the same prompt', async (t) => {
+  const uploadDir = await mkdtemp(join(tmpdir(), 'agy-image-upload-'));
+  t.after(() => rm(uploadDir, { recursive: true, force: true }));
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  await writeFile(join(uploadDir, 'selected.png'), Buffer.from(png, 'base64'));
+  await writeFile(join(uploadDir, 'other.png'), 'not selected');
+  let recorded;
+  const invoke = await prepareAccountCli(t, [
+    'const conversation_id = "agy-image-fixture";',
+    'send({ event: "init", conversation_id, init: { agent: arg("--agent"), cwd: process.cwd(), model: arg("--model"), permission_mode: "request-review" } });',
+    'const frame = JSON.parse(Buffer.concat(await Array.fromAsync(process.stdin)).toString("utf8"));',
+    'const prompt = frame.message.content[0].text;',
+    'assert.ok(prompt.startsWith("fixture") && prompt.includes("read_file"));',
+    'const roots = args.flatMap((v,i) => v === "--add-dir" ? [args[i+1]] : []);',
+    'const root = roots.find(dir => prompt.includes(JSON.stringify(join(dir,"0.png"))));',
+    'assert.ok(root);',
+    'assert.deepEqual(await fs.readdir(root), ["0.png"]);',
+    `assert.equal((await fs.readFile(join(root,"0.png"))).toString("base64"), ${JSON.stringify(png)});`,
+    `assert.ok(!roots.includes(${JSON.stringify(uploadDir)}));`,
+    'assert.ok(!roots.includes(require("node:path").dirname(root)));',
+    'send({ event: "result", result: { conversation_id, status: "SUCCESS", response: prompt } });',
+  ]);
+  const messages = await invoke('image', undefined, {
+    uploadDir,
+    contentBlocks: [
+      { type: 'text', text: 'fixture' },
+      { type: 'image', url: '/uploads/selected.png' },
+    ],
+    beforeProviderLaunch: async (prepared) => {
+      recorded = prepared.message.body;
+    },
+  });
+  assert.deepEqual(
+    messages.filter((m) => m.type === 'error').map((m) => m.error),
+    [],
+  );
+  assert.equal(messages.at(-1).providerOutcome, 'completed');
+  assert.match(recorded, /read_file/);
+  assert.equal(messages.find((m) => m.type === 'text').content, recorded);
+  assert.ok((await stat(join(uploadDir, 'selected.png'))).isFile());
+});
 
 test('managed AGY delivers public deltas and MCP progress before the CLI can send its result', async (t) => {
   // The CLI cannot finish until the registered Host service sees all four events.
