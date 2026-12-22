@@ -406,6 +406,14 @@ function reuseApply(old) {
    用户（或 streamScrollTo / scrollToMessage）滚动后重新取锚点；尺寸变化和增删由一个观察器统一还原。滚动位置只有这一个写入者（浏览器的原生锚定关掉）。 */
 const KEYED_SEL = '[id], [data-island], [data-mid], [data-id], [data-k]';
 const ANCHOR = new WeakMap();
+/* 锚点和尺寸观察都以 1 CSS px 为最小步长。缩放后把这一步向上对齐到整设备像素，
+   让反向排列的内容每次增长的距离都能由滚动精确抵消。 */
+function syncScrollStep() {
+  const ratio = window.devicePixelRatio || 1;
+  document.documentElement.style.setProperty('--u-scroll-step', Math.ceil(ratio) / ratio + 'px');
+}
+syncScrollStep();
+window.addEventListener('resize', syncScrollStep);
 /* 节点身份所在的那个属性（找同身份的节点时只按它原生查找，再比身份和所在的树） */
 function keySel(n) { const d = n.dataset; return d.island ? '[data-island="' + CSS.escape(d.island) + '"]' : nodeId(n).indexOf('m:') === 0 ? '[data-mid="' + CSS.escape(d.mid) + '"]' : n.id ? '#' + CSS.escape(n.id) : d.id ? '[data-id="' + CSS.escape(d.id) + '"]' : '[data-k="' + CSS.escape(d.k) + '"]'; }
 function keyedIn(sc, ref) { return Array.prototype.filter.call(sc.querySelectorAll(ref.sel), function (x) { return nodeId(x) === ref.id && treeKey(x) === ref.key; }); }
@@ -443,7 +451,12 @@ function anchorApply(sc, a) {
   for (let i = 0; i < a.refs.length; i++) {
     const n = anchorFind(sc, a.refs[i]); if (!n || !n.getBoundingClientRect().height) continue;
     const d = n.getBoundingClientRect().top - sc.getBoundingClientRect().top - (a.refs[i].y != null ? a.refs[i].y : a.y);
-    if (Math.abs(d) >= 1) { const st = sc.scrollTop; sc.scrollTop += d; if (sc.scrollTop !== st) ANCHOR_SELF.set(sc, sc.scrollTop); }
+    if (Math.abs(d) >= 1) {
+      const st = sc.scrollTop;
+      /* 直接滚动差值，避免在非整数缩放下读回再写入绝对位置时多取整一次。 */
+      sc.scrollBy({ top: d, behavior: 'instant' });
+      if (sc.scrollTop !== st) ANCHOR_SELF.set(sc, sc.scrollTop);
+    }
     return;
   }
 }

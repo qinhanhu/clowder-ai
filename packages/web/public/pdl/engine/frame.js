@@ -66,12 +66,16 @@ function treeMatch(sel, fn, resize, keyOf, batchWrites) {
       if (size) measured.set(e.target, size);
       pending.add(e.target);
     });
-    if (!frame && pending.size) frame = requestAnimationFrame(function () {
-      frame = 0;
-      batch(function (notify) { pending.forEach(function (el) { if (el.isConnected) notify(el); }); });
-      pending.clear();
-    });
+    if (frame || !pending.size) return;
+    /* 只校正滚动位置的回调可在本次绘制前执行，避免先露出一帧偏移的内容。会改尺寸的回调仍留到下一帧。 */
+    if (resize === 'before-paint') flushResize();
+    else frame = requestAnimationFrame(flushResize);
   }) : null;
+  function flushResize() {
+    frame = 0;
+    batch(function (notify) { pending.forEach(function (el) { if (el.isConnected) notify(el); }); });
+    pending.clear();
+  }
   if (ro) TREE_OUT.push(function (ns) {
     treeTargets(ns, sel, function (el) {
       if (!el.isConnected) { ro.unobserve(el); measured.delete(el); pending.delete(el); }
@@ -124,7 +128,7 @@ function nearView(sel, fn) {
 }
 /* 滚动区的锚点（规则见 core.js anchorTake）：滚动区里的内容进树或尺寸变了，按窗口的锚点还原——所有局部变化（一条消息重画、流式输出、展开收起、图片读完）走这一处 */
 let ANCHOR_CAPTURE_BATCH = null;
-treeMatch('.scroll > *', function (el) { anchorKeep(el.parentElement, ANCHOR_CAPTURE_BATCH); }, true, function (el) { return el.parentElement; });
+treeMatch('.scroll > *', function (el) { anchorKeep(el.parentElement, ANCHOR_CAPTURE_BATCH); }, 'before-paint', function (el) { return el.parentElement; });
 /* 窄栏：入口来自页面描述的“窄栏上方 / 下方”插槽（见 pdl.js） */
 let RENDERING = false;
 
