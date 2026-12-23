@@ -13,7 +13,7 @@ test(
     const f = await prepareWiring(t, ['gemini']);
     const catId = 'gemini';
     const invocationId = 'acp-invocation-fixture';
-    const model = 'fixture-model';
+    const model = 'fixture-model-high';
     const acp = { command: 'agy', startupArgs: ['acp'], transport: 'stdio' };
     const agyProfile = {
       homeRoot: join(f.root, 'profiles'),
@@ -29,13 +29,20 @@ test(
       'assert.deepEqual(args, ["acp"]);',
       'const sessionId = "agy-guidance-fixture";',
       'const text = text => send({jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});',
-      'let pending;',
+      'let pending, selected;',
       'for await (const line of require("node:readline").createInterface({input:process.stdin})) {',
       '  const {id,method,params} = JSON.parse(line);',
       '  const reply = result => send({jsonrpc:"2.0",id,result});',
       '  if (method==="initialize") reply({agentInfo:{name:"Antigravity ACP Server",version:"1.5.26"},agentCapabilities:{_meta:{antigravity:{systemPrompt:{append:true}}}}});',
-      '  if (method==="session/new") reply({sessionId,models:{currentModelId:"fixture-model"}});',
+      '  if (method==="session/new") reply({sessionId,',
+      '    configOptions:[{id:"model",currentValue:"default",options:[{value:"fixture-model"}]}],',
+      '    models:{currentModelId:"default-high",availableModels:[{modelId:"fixture-model-high"}]}});',
+      '  if (method==="session/set_model") {',
+      '    assert.deepEqual(params,{sessionId,modelId:"fixture-model-high"});',
+      '    assert.equal(selected,undefined); selected=params.modelId; reply({});',
+      '  }',
       '  if (method==="session/prompt") {',
+      '    assert.equal(selected,"fixture-model-high");',
       '    assert.equal(params.sessionId,sessionId);',
       '    if (!pending) {pending=id; text("ready"); continue;}',
       '    assert.deepEqual(params.prompt,[{type:"text",text:"change to blue"}]);',

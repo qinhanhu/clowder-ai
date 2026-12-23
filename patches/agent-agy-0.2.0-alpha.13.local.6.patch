@@ -1,0 +1,133 @@
+Select the saved AGY ACP model and effort when the provider exposes a combined model ID.
+Apply after patches/agent-agy-0.2.0-alpha.13.local.5.patch on clowder-ai-plugins e7b08b60c5b902e145987f844654457f2bbd9334.
+Run node --test packages/agent-agy/test/*.test.mjs and npm run pack:h9-agents.
+Import only the agent-agy archive and receipt. Verify with agy-acp-guidance.test.js.
+
+diff --git a/packages/agent-agy/npm-shrinkwrap.json b/packages/agent-agy/npm-shrinkwrap.json
+index 29a7e85..71e7027 100644
+--- a/packages/agent-agy/npm-shrinkwrap.json
++++ b/packages/agent-agy/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13.local.5",
++  "version": "0.2.0-alpha.13.local.6",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-agy",
+-      "version": "0.2.0-alpha.13.local.5",
++      "version": "0.2.0-alpha.13.local.6",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-agy/package.json b/packages/agent-agy/package.json
+index c721288..db0e434 100644
+--- a/packages/agent-agy/package.json
++++ b/packages/agent-agy/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13.local.5",
++  "version": "0.2.0-alpha.13.local.6",
+   "description": "Adapt native Antigravity CLI and ACP sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-agy/plugin.yaml b/packages/agent-agy/plugin.yaml
+index f76e813..e28189c 100644
+--- a/packages/agent-agy/plugin.yaml
++++ b/packages/agent-agy/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-agy
+-version: 0.2.0-alpha.13.local.5
++version: 0.2.0-alpha.13.local.6
+ contractVersion: 0.4.0-candidate.2
+ name: Antigravity
+ icon:
+diff --git a/packages/agent-agy/src/acp-stdio.mjs b/packages/agent-agy/src/acp-stdio.mjs
+index cf4843d..0a025cb 100644
+--- a/packages/agent-agy/src/acp-stdio.mjs
++++ b/packages/agent-agy/src/acp-stdio.mjs
+@@ -42,9 +42,14 @@ export function createAgyStdioAcp(child) {
+       nativeSessionId = actual;
+       const model = restored.configOptions?.find(({ id, category }) => id === 'model' || category === 'model');
+       if (model?.currentValue !== prepared.model && restored.models?.currentModelId !== prepared.model) {
+-        if (!model?.options?.some(({ value }) => value === prepared.model))
++        if (model?.options?.some(({ value }) => value === prepared.model)) {
++          await request('session/set_config_option', { sessionId: nativeSessionId, configId: model.id, value: prepared.model }, signal);
++        } else if (restored.models?.availableModels?.some(({ modelId }) => modelId === prepared.model)) {
++          // AGY can split model and thought_level in configOptions while exposing the exact combined ID here.
++          await request('session/set_model', { sessionId: nativeSessionId, modelId: prepared.model }, signal);
++        } else {
+           throw new Error('Antigravity did not advertise the saved model');
+-        await request('session/set_config_option', { sessionId: nativeSessionId, configId: model.id, value: prepared.model }, signal);
++        }
+       }
+       return nativeSessionId;
+     },
+diff --git a/packages/agent-agy/test/acp.test.mjs b/packages/agent-agy/test/acp.test.mjs
+index 9b32690..086e495 100644
+--- a/packages/agent-agy/test/acp.test.mjs
++++ b/packages/agent-agy/test/acp.test.mjs
+@@ -44,7 +44,7 @@ test('ACP history discovery and inspection use only the read-only Host port', as
+   await assert.rejects(actions.inspectLocalSession({ sessionId: nativeSessionId }, { signal }), /unavailable/);
+ });
+
+-function savedAcpFixture(calls, { sessionId, resumeId, returnedId = nativeSessionId, permission, images }) {
++function savedAcpFixture(calls, { sessionId, resumeId, returnedId = nativeSessionId, permission, images, modelState, rejectModel }) {
+   const stdout = new PassThrough();
+   const stderr = new PassThrough();
+   const send = (message) => stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+@@ -82,8 +82,11 @@ function savedAcpFixture(calls, { sessionId, resumeId, returnedId = nativeSessio
+             } else if (message.method === 'session/new' || message.method === 'session/resume') {
+               send({ id: message.id, result: {
+                 ...(resumeId === returnedId ? {} : { sessionId: returnedId }),
+-                models: { currentModelId: model },
++                ...(modelState ?? { models: { currentModelId: model } }),
+               } });
++            } else if (message.method === 'session/set_model' || message.method === 'session/set_config_option') {
++              if (rejectModel) send({ id: message.id, error: { code: -32602, message: 'model unavailable' } });
++              else send({ id: message.id, result: {} });
+             } else if (message.method === 'session/prompt') {
+               turn = message;
+               send({ id: permissionRequestId, method: 'session/request_permission', params });
+@@ -193,6 +196,38 @@ test('saved ACP opens two distinct Host sessions with one native conversation',
+   }
+ });
+
++test('saved ACP selects an exact advertised model with effort before binding a new or resumed session', async () => {
++  const full = { modelId: model };
++  const config = { id: 'choice', category: 'model', currentValue: 'default', options: [{ value: 'gemini' }] };
++  for (const [sessionId, availableModels, options, rejectModel, expected] of [
++    ['split', [full], config.options, false, 'session/set_model'],
++    ['resume', [full], config.options, false, 'session/set_model'],
++    ['direct', [full], [{ value: model }], false, 'session/set_config_option'],
++    ['missing', [{ modelId: model + '-other' }], config.options, false, undefined],
++    ['rejected', [full], config.options, true, 'session/set_model'],
++  ]) {
++    const calls = [];
++    const resumeId = sessionId === 'resume' ? nativeSessionId : undefined;
++    const modelState = { models: { currentModelId: 'other', availableModels }, configOptions: [{ ...config, options }] };
++    const context = savedAcpFixture(calls, { sessionId, resumeId, modelState, rejectModel });
++    const { actions } = plugin.create().start();
++    const opened = await actions.openSession(
++      { sessionId, instructions: 'role', ...(resumeId ? { resume: { nativeSessionId } } : {}) }, context,
++    );
++    const selected = calls.filter(([method]) => method.startsWith('session/set_'));
++    assert.deepEqual(selected, expected ? [[expected, sessionId, {
++      sessionId: nativeSessionId, ...(expected === 'session/set_model' ? { modelId: model } : { configId: config.id, value: model }),
++    }]] : [], sessionId);
++    assert.equal(opened.ok, !!expected && !rejectModel, sessionId);
++    if (opened.ok) {
++      assert.ok(calls.indexOf(selected[0]) < calls.findIndex(([method]) => method === 'bind'));
++      await actions.release({ sessionId }, context);
++    } else {
++      assert.equal(calls.some(([method]) => method === 'bind' || method === 'session/prompt'), false);
++    }
++  }
++});
++
+ test('saved ACP rejects a different resumed native ID without switching authentication or leaking output', async () => {
+   const { actions } = plugin.create().start();
+   const calls = [];
