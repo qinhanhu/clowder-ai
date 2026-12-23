@@ -1,0 +1,214 @@
+Use full trust for guarded AGY ACP actions within each turn, including file tools and issued external MCP servers.
+Keep explicit review, restricted turns, physical file scope, effect checks and session bindings intact.
+Apply after patches/agent-agy-0.2.0-alpha.13.local.9.patch on clowder-ai-plugins e7b08b60c5b902e145987f844654457f2bbd9334.
+Run node --test packages/agent-agy/test/*.test.mjs and npm run pack:h9-agents.
+Import only the agent-agy archive and receipt. Verify with agy-acp-approval.test.js in the Host.
+
+diff --git a/packages/agent-agy/npm-shrinkwrap.json b/packages/agent-agy/npm-shrinkwrap.json
+index d98e326d..b253fddd 100644
+--- a/packages/agent-agy/npm-shrinkwrap.json
++++ b/packages/agent-agy/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13.local.9",
++  "version": "0.2.0-alpha.13.local.10",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-agy",
+-      "version": "0.2.0-alpha.13.local.9",
++      "version": "0.2.0-alpha.13.local.10",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-agy/package.json b/packages/agent-agy/package.json
+index 84777e5f..d25c7b0d 100644
+--- a/packages/agent-agy/package.json
++++ b/packages/agent-agy/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13.local.9",
++  "version": "0.2.0-alpha.13.local.10",
+   "description": "Adapt native Antigravity CLI and ACP sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-agy/plugin.yaml b/packages/agent-agy/plugin.yaml
+index 471d1cdf..e8835c5b 100644
+--- a/packages/agent-agy/plugin.yaml
++++ b/packages/agent-agy/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-agy
+-version: 0.2.0-alpha.13.local.9
++version: 0.2.0-alpha.13.local.10
+ contractVersion: 0.4.0-candidate.2
+ name: Antigravity
+ icon:
+diff --git a/packages/agent-agy/src/acp-permission.mjs b/packages/agent-agy/src/acp-permission.mjs
+index 952d8426..9baf4172 100644
+--- a/packages/agent-agy/src/acp-permission.mjs
++++ b/packages/agent-agy/src/acp-permission.mjs
+@@ -39,25 +39,23 @@ export async function authorizeAgyAcpTool(request, context) {
+
+   const selected = { outcome: 'selected', optionId: allow };
+   const { name } = call;
+-  // The profile trust switch is separate from standing file grants. An
+-  // explicit confirmation preference (including a frozen one) takes priority.
++  // Evaluate trust per request. Never widen the saved ACP tool set or replace
++  // an explicit confirmation choice, including the one frozen for this turn.
+   const automatic = input.profileSettings?.['agyProfile.autoApprove'] === true &&
+     input.profileSettings.executionApproval !== 'ask_user' &&
+     input.executionPreferences?.workspaceWriteApproval !== 'ask_user' && !input.requiredTools?.length;
+   const canAsk = preferences.askOnce && !input.requiredTools?.length && Boolean(input.approvalBridgeFile);
+   let file;
+   let mcp;
+-  let requireApproval = true;
++  let requireApproval = !automatic;
+   if (name === 'call_mcp_tool' || call._meta?.mcp !== undefined) {
+     mcp = mcpEnvelope(call, raw);
+     if (!mcp) return deny('mcp_invalid');
+     if (input.requiredTools?.length || mcpNames.filter(n => n === mcp.ServerName).length !== 1) return deny('mcp_scope');
+-    // Project MCPs can reuse a built-in name. Only a Host-verified source
+-    // that also survived this ACP client's transport filter may run unattended.
+-    requireApproval = !automatic || !input.acpManagedMcpNames?.includes(mcp.ServerName);
++    // Only a unique service actually sent to this ACP session qualifies.
++    // Built-in and external services use the same per-turn consent choice.
+     if (requireApproval && !canAsk) return deny(input.approvalBridgeFile ? 'policy' : 'no_bridge');
+   } else if (name === 'run_command' || call.kind === 'execute' || Object.hasOwn(raw, 'CommandLine')) {
+-    requireApproval = !automatic;
+     if (requireApproval && !canAsk) return deny(input.approvalBridgeFile ? 'policy' : 'no_bridge');
+     if (name !== 'run_command' || call.kind !== 'execute' ||
+         typeof raw.CommandLine !== 'string' || !raw.CommandLine.trim() || raw.CommandLine.includes('\0') ||
+@@ -67,13 +65,15 @@ export async function authorizeAgyAcpTool(request, context) {
+     if (!isAgyFileAction(name)) return deny('unsupported');
+     file = inspectAgyFileAction(call, input, mountedSkills);
+     if (!file) return deny('scope');
+-    const granted = preferences.tools.includes(name) &&
+-      (await getGuard()).isPhysicalTargetWithinWorkspace(file.target.physical, input.workspace, input.workspace);
+-    // An ordinary turn may ask about one action even when the retained session
+-    // has no standing file grant. Never expand enabledTools or requiredTools.
+-    if (!granted && !canAsk) return deny(input.approvalBridgeFile ? 'policy' : 'no_bridge');
+-    requireApproval = !granted || preferences.askUser;
+-    if (requireApproval && !input.approvalBridgeFile) return deny('no_bridge');
++    // inspectAgyFileAction already restricted the exact physical target. Outside
++    // automatic mode, retain existing scoped file grants and one-shot review.
++    if (requireApproval) {
++      const granted = preferences.tools.includes(name) &&
++        (await getGuard()).isPhysicalTargetWithinWorkspace(file.target.physical, input.workspace, input.workspace);
++      if (!granted && !canAsk) return deny(input.approvalBridgeFile ? 'policy' : 'no_bridge');
++      requireApproval = !granted || preferences.askUser;
++      if (requireApproval && !input.approvalBridgeFile) return deny('no_bridge');
++    }
+   }
+
+   let reason = 'policy';
+diff --git a/packages/agent-agy/test/acp-files.test.mjs b/packages/agent-agy/test/acp-files.test.mjs
+index 7bd71314..fccad965 100644
+--- a/packages/agent-agy/test/acp-files.test.mjs
++++ b/packages/agent-agy/test/acp-files.test.mjs
+@@ -46,9 +46,8 @@ function fixture() {
+   return { input, workspace, root, physical, alias, file, external, check, asked, link };
+ }
+
+-test('untrusted workspace file and directory requests use explicit one-shot consent without widening the saved grants', async () => {
+-  const { workspace, file, alias, physical, asked, check } = fixture();
+-  for (const [name, kind, args] of [
++function actions({ workspace, file, alias, physical }) {
++  return [
+     ['read_file', 'read', { Path: alias }], ['read_file', 'read', { Path: physical }],
+     ['view_file', 'read', { AbsolutePath: file }], ['read_file', 'read', { Path: file, StartLine: 1 }],
+     ['write_file', 'edit', { Path: join(workspace, 'new.txt'), Content: 'new' }],
+@@ -60,7 +59,12 @@ test('untrusted workspace file and directory requests use explicit one-shot cons
+     ['sed_file', 'edit', { TargetFile: file, Replacement: 'sample' }],
+     ['list_dir', 'search', { DirectoryPath: workspace }], ['grep_search', 'search', { SearchPath: workspace, Query: 'a' }],
+     ['find_by_name', 'search', { SearchDirectory: workspace, Pattern: '*.txt' }],
+-  ]) {
++  ];
++}
++
++test('untrusted workspace file and directory requests use explicit one-shot consent without widening the saved grants', async () => {
++  const { workspace, file, alias, physical, asked, check } = fixture();
++  for (const [name, kind, args] of actions({ workspace, file, alias, physical })) {
+     const before = asked.length;
+     assert.deepEqual(await check(call(name, kind, args)), allowed, name);
+     assert.equal(asked.length, before + 1);
+@@ -133,3 +137,47 @@ test('neither a guard allow without a receipt nor a tool label can stand in for
+   assert.deepEqual(result, denied);
+   assert.deepEqual(reasons, ['unavailable']);
+ });
++
++test('full trust checks every file action without requiring a bridge or changing retained grants', async () => {
++  const f = fixture();
++  const input = { ...f.input, profileSettings: { 'agyProfile.autoApprove': true }, approvalBridgeFile: undefined };
++  const preferences = { tools: [], readOnly: true, askOnce: false };
++  let checks = 0;
++  const guarded = (decision) => ({
++    input, preferences,
++    getGuard: () => ({
++      decideAgyNativeHookPayload(payload, policy) {
++        checks++;
++        assert.equal(policy.requireApproval, undefined);
++        assert.equal(policy.approvalBridgeFile, undefined);
++        return { decision };
++      },
++    }),
++  });
++  for (const [name,kind,args] of actions(f)) {
++    const t = call(name,kind,args);
++    const before = checks;
++    assert.deepEqual(await f.check(t, guarded('allow')), allowed, name);
++    assert.deepEqual(await f.check(t, guarded('deny')), denied);
++    assert.equal(checks, before+2);
++  }
++  assert.deepEqual(preferences.tools, []);
++  assert.equal(f.asked.length, 0);
++  const read = call('read_file','read',{Path:f.file});
++  const no = guarded('allow');
++  const prior = checks;
++  for (const change of [{readOnly:true},{requiredTools:['write_file']},{acpRegistration:{permissionPolicy:'deny'}},
++    {profileSettings:{'agyProfile.autoApprove':false}}, {executionPreferences:{workspaceWriteApproval:'ask_user'}}]) {
++    assert.deepEqual(await f.check(read,{...no,input:{...input,...change}}),denied);
++  }
++  for (const tool of [call('read_file','read',{Path:f.external}),call('edit_file','edit',{Path:f.alias}),
++    call('read_file','read',{Path:join(f.workspace,'outside/notes.txt')}),call('unknown','read',{Path:f.file})]) {
++    assert.deepEqual(await f.check(tool, no),denied);
++  }
++  assert.equal(checks,prior);
++  for (const change of [{executionPreferences:{workspaceWriteApproval:'ask_user'}},
++    {profileSettings:{'agyProfile.autoApprove':true,executionApproval:'ask_user'}}]) {
++    assert.deepEqual(await f.check(read,{input:{...f.input,profileSettings:input.profileSettings,...change}}),allowed);
++  }
++  assert.equal(f.asked.length,2);
++});
+diff --git a/packages/agent-agy/test/acp-mcp-consent.test.mjs b/packages/agent-agy/test/acp-mcp-consent.test.mjs
+index 4e3ee9ca..4ccc226b 100644
+--- a/packages/agent-agy/test/acp-mcp-consent.test.mjs
++++ b/packages/agent-agy/test/acp-mcp-consent.test.mjs
+@@ -37,11 +37,20 @@ test('native execute envelope is an issued MCP operation, not a shell command',
+   assert.deepEqual((await run(call(),{},[server,server])).result,denied);
+ });
+
+-test('even same-name external MCP must receive independent one-shot consent', async () => {
+-  const external = { acpManagedMcpNames:[] };
+-  assert.deepEqual(await run(call(),external), {result:approved,checks:[['call_mcp_tool',true]]});
+-  assert.deepEqual((await run(call(),external,[server],'deny')).result,denied);
+-  assert.deepEqual((await run(call(),{...external, approvalBridgeFile:undefined})).result,denied);
++test('automatic trust applies to each currently offered external MCP, even without a card bridge', async () => {
++  const external = { acpManagedMcpNames:[], approvalBridgeFile:undefined };
++  const serverName = 'project-external';
++  const params = { ServerName:serverName, ToolName:'get_color', Arguments:{ code:123 } };
++  const named = { ...call(params.Arguments,'get_color'), kind:'other', _meta:{mcp:{server:serverName}} };
++  for (const [tool, service] of [[call(),server],[call(params),serverName],[named,serverName]]) {
++    assert.deepEqual(await run(tool,external,[service]), {result:approved,checks:[['call_mcp_tool',false]]});
++    assert.deepEqual((await run(tool,external,[service],'deny')).result,denied);
++    assert.deepEqual(await run(tool,external,[]),{result:denied,checks:[]});
++    assert.deepEqual(await run(tool,external,[service,service]),{result:denied,checks:[]});
++    const ask = { executionPreferences:{workspaceWriteApproval:'ask_user'} };
++    assert.deepEqual(await run(tool,{...external,...ask},[service]),{result:denied,checks:[]});
++    assert.deepEqual(await run(tool,{...ask,acpManagedMcpNames:[]},[service]),{result:approved,checks:[['call_mcp_tool',true]]});
++  }
+ });
+
+ test('full trust still runs the native guard and explicit review takes precedence', async () => {

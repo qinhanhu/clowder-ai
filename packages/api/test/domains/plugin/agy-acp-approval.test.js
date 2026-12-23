@@ -29,9 +29,11 @@ function fake(operation, target, parallel) {
     `const name = ${JSON.stringify(operation)};`,
     `const file = ${JSON.stringify(target)};`,
     'const Path = file === "skill" ? join(process.env.GEMINI_HOME, "config", "skills", "receive-review", "SKILL.md") : file;',
-    'const kind = ["run_command","call_mcp_tool"].includes(name) ? "execute" : name === "read_file" ? "read" : "edit";',
+    'const search = {list_dir:"DirectoryPath",grep_search:"SearchPath",find_by_name:"SearchDirectory"}[name];',
+    'const kind = ["run_command","call_mcp_tool"].includes(name) ? "execute" : search ? "search" : name === "read_file" ? "read" : "edit";',
     'const rawInput = name === "call_mcp_tool" ? {ServerName:"cat-cafe-collab", ToolName:"cat_cafe_set_thread_metadata", Arguments:{title:"fixture"}} :',
     '  kind === "execute" ? {CommandLine:"git status -sb", WaitMsBeforeAsync:1000, toolSummary:"Check working tree"} :',
+    '  search ? {[search]: require("node:path").dirname(Path)} :',
     '  name === "edit_file" ? { Path, Replacement:"after", Target:"before" } : name === "write_file" ? {Path,Content:"after"} : {Path};',
     'const toolCall = {toolCallId:"tool-1",sessionUpdate:"tool_call",kind,status:"pending",name,title:rawInput.CommandLine ?? "File "+Path,args:rawInput,rawInput};',
     'const options = [{kind:"allow_once",optionId:"allow"},{kind:"reject_once",optionId:"deny"}];',
@@ -69,12 +71,13 @@ function fake(operation, target, parallel) {
 
 function mcpOptions(location, f) {
   const name = 'cat-cafe-collab';
-  const server =
-    location === 'managed'
-      ? resolveBuiltinCatCafeServer(f.root, name)
-      : { name, command: process.execPath, args: ['fixture.js'], env: [] };
+  const servers = [];
+  if (location === 'managed' || location === 'duplicate') servers.push(resolveBuiltinCatCafeServer(f.root, name));
+  if (location === 'external' || location === 'duplicate') {
+    servers.push({ name, command: process.execPath, args: ['fixture.js'], env: [] });
+  }
   return {
-    frozenAcpMcpServers: location === 'unissued' ? [] : [server],
+    frozenAcpMcpServers: servers,
     callbackEnv: {
       CAT_CAFE_API_URL: f.origin,
       CAT_CAFE_THREAD_ID: owner.threadId,
@@ -210,18 +213,34 @@ function assertOutcome(result, cards, decision, f, operation, location, file) {
   }
 }
 
-for (const [operation, location, decision] of [
+for (const [operation, location, decision, mode] of [
   ['run_command', 'workspace', 'auto'],
   ['call_mcp_tool', 'managed', 'auto'],
+  ['call_mcp_tool', 'external', 'auto'],
+  ['call_mcp_tool', 'external', 'auto', 'without-bridge'],
+  ['call_mcp_tool', 'external', 'policy-deny'],
+  ['call_mcp_tool', 'external', 'reject_once', 'workspace-only'],
+  ['call_mcp_tool', 'external', 'reject_once', 'frozen-ask'],
   ['call_mcp_tool', 'managed', 'allow_once'],
   ['call_mcp_tool', 'external', 'allow_once'],
   ['call_mcp_tool', 'external', 'reject_once'],
   ['call_mcp_tool', 'unissued', 'blocked'],
+  ['call_mcp_tool', 'duplicate', 'blocked'],
   ...['allow_once', 'reject_once', 'cancel', 'no-bridge', 'policy-deny'].map((decision) => [
     'run_command',
     'workspace',
     decision,
   ]),
+  ...['read_file', 'edit_file', 'write_file', 'list_dir', 'grep_search', 'find_by_name'].map((tool) => [
+    tool,
+    'workspace',
+    'auto',
+  ]),
+  ['read_file', 'skill', 'auto'],
+  ['write_file', 'workspace', 'auto', 'without-bridge'],
+  ['write_file', 'workspace', 'reject_once', 'workspace-only'],
+  ['write_file', 'workspace', 'reject_once', 'frozen-ask'],
+  ['write_file', 'outside', 'blocked'],
   ['read_file', 'skill', 'allow_once'],
   ['read_file', 'skill', 'reject_once'],
   ['read_file', 'workspace', 'allow_once'],
@@ -237,7 +256,7 @@ for (const [operation, location, decision] of [
   ['read_file', 'skill', 'no-bridge'],
 ]) {
   test(
-    `AGY ACP ${operation} ${location} approval and terminal outcome with ${decision}`,
+    `AGY ACP ${operation} ${location} approval and terminal outcome with ${decision}${mode ? ` (${mode})` : ''}`,
     { timeout: 25_000 },
     async (t) => {
       const f = await prepareWiring(t, ['gemini']);
@@ -245,13 +264,15 @@ for (const [operation, location, decision] of [
       const model = 'fixture-model';
       const acp = { command: 'agy', startupArgs: ['acp'], transport: 'stdio' };
       if (decision === 'policy-deny') acp.permissionPolicy = 'deny';
+      // Negative scope and policy cases must still block under full trust, even without an explicit ask.
+      const ask = !mode && !['auto', 'blocked', 'policy-deny'].includes(decision);
       const agyProfile = {
         homeRoot: join(f.root, 'profiles'),
         enabled: true,
         carrier: 'acp',
         model,
-        autoApprove: true,
-        trustedWorkspaces: [],
+        autoApprove: mode !== 'workspace-only',
+        trustedWorkspaces: mode === 'workspace-only' ? [f.workspace] : [],
       };
       await writeFile(join(f.root, 'cat-template.json'), JSON.stringify({ breeds: [{ variants: [{ catId, acp }] }] }));
       const file = join(location === 'workspace' ? f.workspace : f.root, 'sample.txt');
@@ -271,8 +292,7 @@ for (const [operation, location, decision] of [
         accountRef: 'gemini',
         configurationSource: 'managed_account',
         agyProfile,
-        ...((operation === 'run_command' || location === 'managed') &&
-          decision !== 'auto' && { executionApproval: 'ask_user' }),
+        executionApproval: ask ? 'ask_user' : undefined,
       });
       const binding = freezeExecutionAccountBinding({
         catId,
@@ -288,11 +308,15 @@ for (const [operation, location, decision] of [
           workingDirectory: f.workspace,
           executionAccountProjectRoot: f.root,
           executionAccount: binding.executionAccount,
-          executionPreferences: binding.executionPreferences,
+          executionPreferences:
+            mode === 'frozen-ask'
+              ? { ...binding.executionPreferences, workspaceWriteApproval: 'ask_user' }
+              : binding.executionPreferences,
           registeredAcpLaunch: binding.registeredAcpLaunch,
           ...(operation === 'call_mcp_tool' && mcpOptions(location, f)),
           auditContext: owner,
-          runtimeInteractionPort: decision === 'no-bridge' ? undefined : approvalService(f, decision, cards),
+          runtimeInteractionPort:
+            decision === 'no-bridge' || mode === 'without-bridge' ? undefined : approvalService(f, decision, cards),
           beforeProviderLaunch: async (prepared) => assert.ok(prepared.nativeInstructions.length),
           signal: t.signal,
         }),

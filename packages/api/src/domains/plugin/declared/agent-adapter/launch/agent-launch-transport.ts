@@ -83,6 +83,18 @@ type LaunchAuthority = {
   lifetime: AbortSignal;
 };
 
+// The materializer keys servers by name. Drop both sides of any
+// conflict before a guarded ACP launch could select one implicitly.
+function uniqueAcpSources<T extends { name: string }>(sources: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const conflicts = new Set<string>();
+  for (const { name } of sources) {
+    if (seen.has(name)) conflicts.add(name);
+    seen.add(name);
+  }
+  return sources.filter(({ name }) => !conflicts.has(name));
+}
+
 function readAgentRoleSetting(role: unknown, field: string): unknown {
   return field.split('.').reduce<unknown>((value, segment) => {
     if (value && typeof value === 'object' && Object.hasOwn(value, segment))
@@ -730,8 +742,10 @@ export function createAgentLaunchTransport({
               }));
               suppressedServers = plan.suppressed;
             }
-            const acpSources =
+            const currentSources =
               acpMcpConfiguration && context.nativeMcp ? (currentAcpMcpServers(context.nativeMcp) ?? []) : undefined;
+            const acpSources =
+              currentSources && approvalBridge && effectGuard ? uniqueAcpSources(currentSources) : currentSources;
             const acpMcpServers = acpSources && (await materializeSessionMcpServers(acpSources, fileBackedCallback));
             let legacyHistoryDirectory: string | undefined;
             if (resumeBinding && context.nativeHistory) {
