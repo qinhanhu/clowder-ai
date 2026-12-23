@@ -8076,6 +8076,8 @@ pdl:
                 when: "@meta.quiet"
               - text: "@meta.activity"
                 when: "@meta.activity"
+              - text: t:chatMessage.process.waitingForProgress
+                when: "@meta.waitingForProgress"
               - parts:
                   - text: t:chatMessage.runtimeSlot.hint
                     variant: meta
@@ -8084,6 +8086,11 @@ pdl:
                 sep: ""
                 when: "@meta.tip"
               - parts:
+                  - text:
+                      t: chatMessage.process.publicProgress
+                      args:
+                        - "@meta.processCount"
+                    when: "@meta.publicProgress"
                   - text:
                       t: chatMessage.process.sum
                       args:
@@ -8103,12 +8110,16 @@ pdl:
                       args:
                         - "@meta.subagents"
                   - lit: " · "
-                    when: "@meta.processCount"
+                    when:
+                      - "@meta.processCount"
+                      - "!@meta.publicProgress"
                   - text:
                       t: chatMessage.process.processCount
                       args:
                         - "@meta.processCount"
-                    when: "@meta.processCount"
+                    when:
+                      - "@meta.processCount"
+                      - "!@meta.publicProgress"
                 sep: ""
                 when:
                   of: "@meta.kind"
@@ -8394,6 +8405,7 @@ pdl:
               of: "@kind"
               map:
                 thinking: t:chat.executionGroup.thinking
+                publicProgress: t:chat.executionGroup.publicProgress
                 subagents: t:chat.executionGroup.subagents
                 tools: t:chat.executionGroup.tools
                 process: t:wsSessions.record

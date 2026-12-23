@@ -462,6 +462,30 @@ describe('chat contract projections', () => {
     expect(after.quote?.mid).toBe('user-1');
   });
 
+  it('distinguishes waiting for Codex from actual public summaries and quiet runs', () => {
+    const data = fixtureData();
+    const ui = fixtureUi();
+    data.cats[0] = { ...data.cats[0], clientId: 'openai', carrier: 'app_server' };
+    const message = data.messages[1];
+    message.content = '';
+    message.isStreaming = true;
+    const row = () => chatModels(data, ui).chatStream.items[1];
+    expect(row()).toMatchObject({ tip: null, exec: null, meta: { waitingForProgress: true } });
+    data.cats[0].carrier = 'cli';
+    expect(row().tip).toEqual(expect.any(String));
+    data.cats[0].carrier = 'app_server';
+    data.live = { [data.threadId]: { codex: 'suspected_stall' } };
+    expect(row().meta).toMatchObject({ quiet: true });
+    expect(row().meta).not.toHaveProperty('waitingForProgress', true);
+    data.live = {};
+    message.thinking = 'Provider summary';
+    expect(row().meta).not.toHaveProperty('waitingForProgress', true);
+    expect(row().exec?.groups[0].items[0].detail).toBe('Provider summary');
+    message.thinking = undefined;
+    message.isStreaming = false;
+    expect(row().meta).toBeNull();
+  });
+
   it('opens a live execution as soon as progress arrives and folds it when the response finishes', () => {
     const data = fixtureData();
     const ui = fixtureUi();
@@ -718,6 +742,7 @@ it('projects proven final text and ordered commentary/tools, and ignores it afte
   message.content = content;
   message.origin = 'stream';
   message.catId = 'codex';
+  data.cats[0] = { ...data.cats[0], clientId: 'openai', carrier: 'app_server' };
   message.toolEvents = [{ id: 'tool', executionRef: 'turn', type: 'tool_use', label: 'read source', timestamp: 1 }];
   message.extra = {
     stream: { invocationId: 'turn' },
@@ -756,11 +781,25 @@ it('projects proven final text and ordered commentary/tools, and ignores it afte
   data.outputs = { [message.id]: { content, projection: projectReplyOutput(message, data.threadId, hash) } };
   let item = chatModels(data, ui).chatStream.items[1];
   expect(item.md).toBe('answer');
+  expect(item.exec?.groups[2].kind).toBe('publicProgress');
+  expect(item.meta).toMatchObject({ publicProgress: true, processCount: 1, toolCount: 1 });
+  expect(item.exec?.groups[0].items).toHaveLength(0);
   expect(item.exec?.groups.find((group) => group.key === 'tools')?.items.map((row) => row.key)).toEqual([
     'process',
     'tool',
   ]);
+  const projection = data.outputs[message.id].projection!;
+  data.outputs[message.id].projection = { ...projection, showEarlierText: true };
+  expect(chatModels(data, ui).chatStream.items[1].exec?.groups[2].kind).toBe('tools');
+  data.outputs[message.id].projection = projection;
+  message.thinking = 'Provider summary';
+  expect(chatModels(data, ui).chatStream.items[1].exec?.groups[2].kind).toBe('tools');
+  message.thinking = undefined;
+  ui.disp = { [data.threadId]: { thinking: false } };
+  expect(chatModels(data, ui).chatStream.items[1].exec?.groups[2].kind).toBe('tools');
+  ui.disp[data.threadId].thinking = true;
   message.content = 'new unverified body';
+  expect(chatModels(data, ui).chatStream.items[1].exec?.groups[2].kind).toBe('tools');
   expect(chatModels(data, ui).chatStream.items[1].md).toBe('new unverified body');
   message.extra.recall = { version: 1, exposure: 'seen', recalledAt: 3 };
   item = chatModels(data, ui).chatStream.items[1];

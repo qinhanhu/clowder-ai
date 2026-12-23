@@ -783,6 +783,47 @@ export function quarantineInvalidCliProcessOwnerManifests(
   return result;
 }
 
+/**
+ * The live API observed its own supervisor exit before it wrote a receipt.
+ * Recheck only that launch, without signalling or reaping any other process.
+ * A missing manifest, missing root or incomplete scan is never evidence of exit.
+ */
+export async function confirmExitedSupervisorTree(input: {
+  dataDir: string;
+  execution: CliExecutionOwnerRef;
+  supervisorPid: number;
+  launchedAt: number;
+  exitedAt: number;
+}): Promise<void> {
+  const readLaunch = () => {
+    const { records, invalidPaths } = readCliProcessOwnerRecords(input.dataDir);
+    if (invalidPaths.length) return;
+    const matches = records.filter(
+      ({ manifest }) =>
+        manifest.supervisor.pid === input.supervisorPid &&
+        manifest.supervisor.ppid === process.pid &&
+        manifest.createdAt >= input.launchedAt &&
+        manifest.createdAt <= input.exitedAt &&
+        isDeepStrictEqual(manifest.execution, input.execution),
+    );
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const record = readLaunch();
+  if (!record || record.manifest.socketDirectory) return;
+  const { root, ownerId, supervisor } = record.manifest;
+  if (!root || root.ppid !== supervisor.pid) return;
+  const processes = await readUnixProcessSnapshot({ pids: [supervisor.pid, root.pid] });
+  if (!processes || processes.has(supervisor.pid) || processes.has(root.pid)) return;
+  const tree = await readUnixProcessSnapshot({
+    includeEnvironment: true,
+    environmentMarkers: [`${CLI_PROCESS_OWNER_ENV}=${ownerId}`],
+  });
+  if (!tree || findOwnedUnixProcesses(tree, ownerId).length) return;
+  // Revalidate after both asynchronous scans, then use normal durable cleanup.
+  const current = readLaunch();
+  if (current && isDeepStrictEqual(current.manifest, record.manifest)) completeCliProcessOwnerCleanup(current);
+}
+
 export function completeCliProcessOwnerCleanup(record: CliProcessOwnerRecord): void {
   // Preserve exact stopped-tree proof before removing its only durable ownership join.
   persistCliExecutionStopEvidence(record);

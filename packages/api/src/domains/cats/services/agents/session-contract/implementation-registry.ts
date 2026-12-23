@@ -7,6 +7,7 @@ import type { AgentSessionProvider } from './types.js';
 export interface HostSessionImplementation extends AgentSessionProvider {
   readonly contextIdentity?: { readonly provider: ClientId; readonly carrier: string };
   readonly contextCapability?: AgentService['contextCapability'];
+  readonly freshnessCarrierCapability?: AgentService['freshnessCarrierCapability'];
   readonly injectsL0Natively?: AgentService['injectsL0Natively'];
   readonly sessionLifetime?: 'turn';
   readonly windowsProviderHosts?: true;

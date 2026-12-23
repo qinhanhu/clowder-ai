@@ -563,9 +563,11 @@ function copyMessageProjection(item, changes) {
           });
         }
         if (!it.meta.roll && !it.meta.quiet && !it.meta.stopping && !it.meta.activity && !it.meta.tip) {
+          if (it.meta.waitingForProgress && !(run && run.activity)) return it;
           touched = true;
           return copyMessageProjection(it, {
             meta: Object.assign({}, it.meta, {
+              ...(it.meta.waitingForProgress && { waitingForProgress: false }),
               activity: liveAct,
             }),
           });

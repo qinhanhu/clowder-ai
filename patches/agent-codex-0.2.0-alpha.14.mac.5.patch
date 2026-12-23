@@ -1,0 +1,221 @@
+Request public Codex summaries for ordinary chat and stream cumulative text by turn and item.
+
+Base official.agent-codex 0.2.0-alpha.14.mac.4
+Archive SHA-256 6b1222e3ee1af8ffe41154fe774afe82c8c15db839cc072d6b496d738d0a268a
+Extract package/ into packages/agent-codex. Apply this patch from the parent of packages/.
+Run node --test packages/agent-codex/test/app-server/public-summary.test.mjs.
+Run the plugin repository's npm run pack:h9-agents and import only the Codex receipt and archive.
+The App Server may omit summaries. Only its public summary fields can supply thinking text.
+
+diff --git a/packages/agent-codex/npm-shrinkwrap.json b/packages/agent-codex/npm-shrinkwrap.json
+index f92d45d..6189384 100644
+--- a/packages/agent-codex/npm-shrinkwrap.json
++++ b/packages/agent-codex/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-codex",
+-  "version": "0.2.0-alpha.14.mac.4",
++  "version": "0.2.0-alpha.14.mac.5",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-codex",
+-      "version": "0.2.0-alpha.14.mac.4",
++      "version": "0.2.0-alpha.14.mac.5",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-codex/package.json b/packages/agent-codex/package.json
+index 9d3e75e..0f70fc8 100644
+--- a/packages/agent-codex/package.json
++++ b/packages/agent-codex/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-codex",
+-  "version": "0.2.0-alpha.14.mac.4",
++  "version": "0.2.0-alpha.14.mac.5",
+   "description": "Adapt native Codex CLI and App Server sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-codex/plugin.yaml b/packages/agent-codex/plugin.yaml
+index a6de799..59f28b0 100644
+--- a/packages/agent-codex/plugin.yaml
++++ b/packages/agent-codex/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-codex
+-version: 0.2.0-alpha.14.mac.4
++version: 0.2.0-alpha.14.mac.5
+ contractVersion: 0.4.0-candidate.2
+ name: Codex
+ icon:
+diff --git a/packages/agent-codex/src/app-server/index.mjs b/packages/agent-codex/src/app-server/index.mjs
+index 5a6eb25..8e176e3 100644
+--- a/packages/agent-codex/src/app-server/index.mjs
++++ b/packages/agent-codex/src/app-server/index.mjs
+@@ -24,7 +24,8 @@ import { projectControlProcess } from './control-process.mjs';
+ import { createNativeOutputProjector } from '../native-output.mjs';
+ import { createNativeSignatureFinalizer } from '../native-signature.mjs';
+ import { createAsyncQuestionProjector } from '../native-question.mjs';
+-import { createNativePlanProjector, projectNativeReasoning, projectNativeReconnect, projectNativeTaskList } from '../native-progress.mjs';
++import { createNativePlanProjector, projectNativeReconnect, projectNativeTaskList } from '../native-progress.mjs';
++import { createSummaryProjector, summaryPreference } from './public-summary.mjs';
+ import { nativeMcpGallery, toolOutputFacts } from '../native-tool-output.mjs';
+ 
+ const STOP_GRACE_MS = 5_000;
+@@ -197,22 +198,21 @@ function create() {
+                     : 'Codex role-aware resume requires App Server 0.173.0 or newer' };
+                 }
+                 await rpc.notify('initialized');
+-                // Only a native HTTPS projection needs an effective config check.
+-                // Never return raw profile data to the Host or include it in a diagnostic.
+-                if (authorizeAccount && (nativeMcp?.externalHttp || nativeMcp?.disabledHttp)) {
+-                  const valid = await rpc.request('config/read', { cwd: input.cwd, includeLayers: false })
+-                    .then(reply => matchesExternalHttpConfiguration(reply?.config?.mcp_servers, nativeMcp))
+-                    .catch(() => false);
+-                  context.signal.throwIfAborted();
+-                  if (!valid) {
+-                    await rpc.close().catch(() => undefined);
+-                    return { ok: false, code: 'failed', reason: 'Codex external MCP configuration changed' };
+-                  }
+-                }
+-                const inspected = authorizeAccount ? undefined :
+-                  await rpc.request('config/read', { cwd: input.cwd, includeLayers: false }).catch(() => undefined);
++                const checkMcp = authorizeAccount && (nativeMcp?.externalHttp || nativeMcp?.disabledHttp);
++                const ordinary = !watcher && liveMcpServers === undefined && !input.inputDisabled;
++                // Reuse mandatory checks. An optional preference read must not hold up launch.
++                const required = !authorizeAccount || checkMcp;
++                const inspected = required || ordinary
++                  ? await rpc.request('config/read', { cwd: input.cwd, includeLayers: false },
++                    required ? context.signal : AbortSignal.any([context.signal, AbortSignal.timeout(1500)]))
++                    .catch(() => undefined)
++                  : undefined;
+                 context.signal.throwIfAborted();
+-                const config = inspected?.config;
++                if (checkMcp && !matchesExternalHttpConfiguration(inspected?.config?.mcp_servers, nativeMcp)) {
++                  await rpc.close().catch(() => undefined);
++                  return { ok: false, code: 'failed', reason: 'Codex external MCP configuration changed' };
++                }
++                const config = authorizeAccount ? undefined : inspected?.config;
+                 const oauth = Boolean(authorizeAccount) || oauthProviders.includes(config?.model_provider) || config?.forced_login_method === 'chatgpt';
+                 let watcherPlan;
+                 let modelProvider = authorizeAccount ? 'openai' : config?.model_provider;
+@@ -298,6 +298,7 @@ function create() {
+                 }
+                 sessions.set(input.sessionId, {
+                   rpc, nativeId: id, model: input.model, effort: input.effort, mcpPolicy, nativePolicy,
++                  summary: ordinary && oauth ? summaryPreference(inspected?.config) : undefined,
+                   watcher: watcherPlan, liveMcpServers, inputDisabled: input.inputDisabled === true,
+                   resumedRole: !watcher && (roleInstructions || planMode) && {
+                     mode: planMode ? 'plan' : 'default',
+@@ -508,7 +509,7 @@ function create() {
+             const projectOutput = createNativeOutputProjector(signatures);
+             const projectQuestions = createAsyncQuestionProjector();
+             const projectPlan = createNativePlanProjector(input.invocationId);
+-            const reasoningItems = new Set();
++            const projectSummary = createSummaryProjector();
+             const compacted = new Set();
+             const continuedCompactions = new Set();
+             const visibleCalls = new Map();
+@@ -575,6 +576,7 @@ function create() {
+               // Cold replay omits the thread-level override from the first model request.
+               const turnParams = {
+                 threadId: session.nativeId,
++                ...(session.summary && { summary: session.summary }),
+                 input: [
+                   { type: 'text', text: input.prompt, text_elements: [] },
+                   ...(input.nativeImagePaths ?? []).map(path => ({ type: 'localImage', path })),
+@@ -743,14 +745,12 @@ function create() {
+                   if (reconnect) yield reconnect;
+                   continue;
+                 }
+-                if (event.method === 'item/reasoning/summaryTextDelta' && typeof params.delta === 'string' && params.delta) {
+-                  if (nativeId(params.itemId)) reasoningItems.add(params.itemId);
+-                  yield { type: 'thinking', text: params.delta.slice(0, 65536) };
+-                }
+                 const item = params.item;
+-                if (event.method === 'item/completed' && item?.type === 'reasoning' && !reasoningItems.has(item.id)) {
+-                  const reasoning = projectNativeReasoning(item);
+-                  if (reasoning) yield reasoning;
++                if (event.method === 'item/reasoning/summaryTextDelta' ||
++                    (event.method === 'item/completed' && item?.type === 'reasoning')) {
++                  const id = event.method === 'item/completed' ? item.id : params.itemId;
++                  const progress = nativeId(id) && projectSummary(event.method, params);
++                  if (progress) yield progress;
+                   continue;
+                 }
+                 if (event.method === 'item/completed' && item?.type === 'error' && typeof item.message === 'string') {
+diff --git a/packages/agent-codex/src/app-server/public-summary.mjs b/packages/agent-codex/src/app-server/public-summary.mjs
+new file mode 100644
+index 0000000..b245390
+--- /dev/null
++++ b/packages/agent-codex/src/app-server/public-summary.mjs
+@@ -0,0 +1,35 @@
++import { projectNativeReasoning } from '../native-progress.mjs';
++
++// Never override an explicit preference, including "none", or an unreadable profile.
++export function summaryPreference(config) {
++  if (!config || typeof config !== 'object' || Array.isArray(config)) return;
++  if (config.model_reasoning_summary == null) return 'auto';
++}
++
++// The Host coalesces growing snapshots. App Server sends deltas within each public
++// summary part and may supply the rest of the text only when the item completes.
++export function createSummaryProjector() {
++  const items = new Map();
++  return (method, params) => {
++    const complete = method === 'item/completed';
++    const id = complete ? params.item.id : params.itemId;
++    const key = JSON.stringify([params.turnId, id]);
++    const prior = items.get(key);
++    if (complete) {
++      items.delete(key);
++      const summary = params.item.summary;
++      if (!Array.isArray(summary)) return;
++      const result = projectNativeReasoning({ summary });
++      if (!result || prior?.text.startsWith(result.text)) return;
++      return result;
++    }
++    const { delta, summaryIndex = 0 } = params;
++    if (typeof delta !== 'string' || !delta || !Number.isSafeInteger(summaryIndex) ||
++        summaryIndex < (prior?.index ?? 0)) return;
++    const separator = prior && prior.index !== summaryIndex ? '\n' : '';
++    if (prior?.text.length === 65536) return;
++    const text = ((prior?.text ?? '') + separator + delta).slice(0, 65536);
++    items.set(key, { text, index: summaryIndex });
++    return { type: 'thinking', text };
++  };
++}
+diff --git a/packages/agent-codex/test/app-server/public-summary.test.mjs b/packages/agent-codex/test/app-server/public-summary.test.mjs
+new file mode 100644
+index 0000000..7f0ac5f
+--- /dev/null
++++ b/packages/agent-codex/test/app-server/public-summary.test.mjs
+@@ -0,0 +1,27 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { createSummaryProjector, summaryPreference } from '../../src/app-server/public-summary.mjs';
++
++test('requests automatic summaries only when the profile has no explicit preference', () => {
++  for (const setting of ['none', 'auto', 'concise', 'detailed'])
++    assert.equal(summaryPreference({ model_reasoning_summary: setting }), undefined);
++  assert.equal(summaryPreference(undefined), undefined);
++  assert.equal(summaryPreference({ model_reasoning_summary: null }), 'auto');
++  assert.equal(summaryPreference({}), 'auto');
++});
++
++test('only public summaries grow, scoped to a turn and item, without duplicate completion', () => {
++  const project = createSummaryProjector();
++  const delta = (turnId, text) => project('item/reasoning/summaryTextDelta', {
++    turnId, itemId: 'one', summaryIndex: 0, delta: text,
++  });
++  const complete = item => project('item/completed', { turnId: 'a', item: { id: 'one', ...item } });
++  assert.equal(delta('a', 'One').text, 'One');
++  assert.equal(delta('b', 'Two').text, 'Two');
++  assert.equal(delta('a', ' more').text, 'One more');
++  assert.equal(complete({ summary: ['One more'] }), undefined);
++  assert.equal(complete({ content: 'not a summary', text: 'unrelated' }), undefined);
++  assert.equal(complete({ summary: [], content: ['other fields'] }), undefined);
++  assert.equal(delta('b', 'x'.repeat(65536)).text.length, 65536);
++  assert.equal(delta('b', 'y'), undefined);
++});

@@ -165,7 +165,7 @@ export function toggleExecutionRecord(data: ChatData, ui: ChatUiState, message: 
   ui.execOpen[key] = force ?? !open;
 }
 
-type ExecutionDisplay = { thinking: string | undefined; live: boolean };
+type ExecutionDisplay = { thinking: string | undefined; live: boolean; publicProgress: boolean };
 const executionViews = new WeakMap<
   ChatMessage,
   {
@@ -174,6 +174,7 @@ const executionViews = new WeakMap<
     threadId: string;
     events: ChatMessage['toolEvents'];
     thinking: string | undefined;
+    publicProgress: boolean;
     subevents: ChatMessage['metadata'];
     live: boolean;
     value: ReturnType<typeof buildExecutionVM>;
@@ -197,6 +198,7 @@ function executionVM(
     old.threadId === threadId &&
     old.events === message.toolEvents &&
     old.thinking === display.thinking &&
+    old.publicProgress === display.publicProgress &&
     old.subevents === message.metadata &&
     old.live === display.live
   )
@@ -208,6 +210,7 @@ function executionVM(
     threadId,
     events: message.toolEvents,
     thinking: display.thinking,
+    publicProgress: display.publicProgress,
     subevents: message.metadata,
     live: display.live,
     value,
@@ -219,7 +222,7 @@ function buildExecutionVM(
   output: ReplyOutputProjection | undefined,
   stdout: string,
   dataThreadId: string,
-  { thinking: summary, live }: ExecutionDisplay,
+  { thinking: summary, live, publicProgress }: ExecutionDisplay,
 ) {
   const events = message.toolEvents ?? [],
     seen = new Set<string>();
@@ -344,7 +347,7 @@ function buildExecutionVM(
         items: thinking,
       },
       { key: 'subagents', kind: 'subagents', items: subs },
-      { key: 'tools', kind: 'tools', items: tools },
+      { key: 'tools', kind: publicProgress ? 'publicProgress' : 'tools', items: tools },
     ],
   };
 }
@@ -769,21 +772,33 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
           ? message.metadata?.usage
           : undefined;
       const { live, open } = executionDisclosure(data, ui, message);
+      // Only verified native commentary counts. A split at the last tool is a display
+      // preference, not evidence that the provider sent any public progress.
+      const nativeProgress = !!output?.processCount && !output.showEarlierText;
+      const appServer =
+        thinkingEnabled &&
+        (live || nativeProgress) &&
+        data.cats.some((cat) => cat.id === message.catId && cat.carrier === 'app_server');
+      const publicProgress = appServer && !message.thinking && nativeProgress;
       const execution = executionVM(message, output, stdout, data.threadId, {
         live,
+        publicProgress,
         thinking: thinkingEnabled ? message.thinking : undefined,
       });
       const toolCount = execution?.groups[2].items.filter((row) => row.kind === 'tool').length ?? 0;
-      const slot = live
-        ? replySlot(
-            message,
-            data.live?.[data.threadId]?.[message.catId ?? ''],
-            toolCount,
-            execution?.groups[1].items.length ?? 0,
-            !body,
-            ui.clock,
-          )
-        : null;
+      const status = data.live?.[data.threadId]?.[message.catId ?? ''];
+      const waitingForProgress =
+        live &&
+        appServer &&
+        !execution &&
+        !body &&
+        !message.contentBlocks?.length &&
+        status !== 'alive_but_silent' &&
+        status !== 'suspected_stall';
+      const slot =
+        live && !waitingForProgress
+          ? replySlot(message, status, toolCount, execution?.groups[1].items.length ?? 0, !body, ui.clock)
+          : null;
       // A reply is the author row plus either the tip or the message card: with nothing yet but a tip, only the tip.
       const tipOnly = !!slot?.tip && !body && !execution?.groups.some((group) => group.items.length);
       const cards = guessAndRenderCardType(message, data.threadId),
@@ -1056,6 +1071,8 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
                 errors: execution?.groups[2].items.filter((row) => row.status === 'error').length ?? 0,
                 subagents: execution?.groups[1].items.length ?? 0,
                 processCount: output?.processCount ?? 0,
+                ...(waitingForProgress && { waitingForProgress }),
+                ...(publicProgress && { publicProgress }),
                 model: message.metadata?.model,
                 recall: recallCounts ? (recallCounts[message.id] ?? 0) : null,
               }

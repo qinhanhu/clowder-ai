@@ -4750,6 +4750,22 @@ describe('unmodified runtime and project chat bindings', () => {
       dom.window.close();
     }
   });
+  it('shows a single waiting status before the first App Server progress event', async () => {
+    const { dom, w, errors } = await boot(undefined, (data) => {
+      data.cats[0] = { ...data.cats[0], clientId: 'openai', carrier: 'app_server' };
+      data.messages[1].content = '';
+      data.messages[1].isStreaming = true;
+    });
+    try {
+      const text = w.document.body.textContent;
+      expect(text).toContain('正在等待首条进度…');
+      expect(text).not.toContain('正在回复…正在等待首条进度…');
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('persists the thread thinking switch and hides summaries without hiding tools', async () => {
     const { dom, w, ui, errors } = await boot(
       undefined,

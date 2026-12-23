@@ -12,6 +12,7 @@ import { readCliExecutionStopEvidence } from '../../../../../utils/cli-execution
 import {
   CLI_EXECUTION_OWNER_BINDING_ENV,
   type CliExecutionOwnerRef,
+  confirmExitedSupervisorTree,
   resolveCatCafeDataRoot,
 } from '../../../../../utils/cli-process-ownership.js';
 import { buildUnixSupervisedSpawnPlan } from '../../../../../utils/cli-supervised-process.js';
@@ -203,7 +204,8 @@ export function createUnixProviderHost(
   const ownerDataDir = resolveCatCafeDataRoot(dataDir);
   let child: ChildProcess | undefined;
   let closed: Promise<void> | undefined;
-  let supervisorExited = false;
+  let launchedAt: number;
+  let supervisorExitedAt: number | undefined;
   return {
     get launched() {
       return child?.pid !== undefined;
@@ -229,6 +231,7 @@ export function createUnixProviderHost(
           : plan.env,
         killGraceMs: UNIX_KILL_GRACE_MS,
       });
+      launchedAt = Date.now();
       child = spawn(supervised.command, supervised.args, {
         cwd: plan.cwd,
         env: supervised.env,
@@ -236,7 +239,7 @@ export function createUnixProviderHost(
       });
       closed = once(child, 'exit').then(
         () => {
-          supervisorExited = true;
+          supervisorExitedAt = Date.now();
         },
         () => undefined,
       );
@@ -259,8 +262,20 @@ export function createUnixProviderHost(
       }
       if (!execution || child?.pid === undefined)
         return { verdict: 'absent', activeProcesses: 0, reason: 'unix_provider_no_scoped_process' };
-      if (supervisorExited && readCliExecutionStopEvidence(execution, ownerDataDir, child.pid))
-        return { verdict: 'absent', activeProcesses: 0, reason: 'unix_provider_tree_stopped' };
+      if (supervisorExitedAt !== undefined) {
+        let proof = readCliExecutionStopEvidence(execution, ownerDataDir, child.pid);
+        if (!proof) {
+          await confirmExitedSupervisorTree({
+            dataDir: ownerDataDir,
+            execution,
+            supervisorPid: child.pid,
+            launchedAt,
+            exitedAt: supervisorExitedAt,
+          });
+          proof = readCliExecutionStopEvidence(execution, ownerDataDir, child.pid);
+        }
+        if (proof) return { verdict: 'absent', activeProcesses: 0, reason: 'unix_provider_tree_stopped' };
+      }
       return { verdict: 'unknown', activeProcesses: 0, reason: 'unix_provider_tree_stop_unconfirmed' };
     },
   };

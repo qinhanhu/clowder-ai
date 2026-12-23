@@ -519,6 +519,7 @@
       "path": "没有匹配的路径。"
     },
     "executionGroup": {
+      "publicProgress": "公开进度与工具调用（未返回思考摘要）",
       "thinking": "思考",
       "subagents": "子代理",
       "tools": "工具调用"
@@ -932,6 +933,8 @@
       "duration": "耗时 {0}"
     },
     "process": {
+      "waitingForProgress": "正在等待首条进度…",
+      "publicProgress": "公开进度 {0} 段 · ",
       "processCount": "过程 {0} 段",
       "sum": "工具调用 成功 {0} · ",
       "text": "失败 {0}",

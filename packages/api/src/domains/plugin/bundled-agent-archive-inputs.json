@@ -3,15 +3,15 @@
     {
       "packageName": "@clowder-ai/agent-agy",
       "pluginId": "official.agent-agy",
-      "version": "0.2.0-alpha.13.local.3",
-      "filename": "clowder-ai-agent-agy-0.2.0-alpha.13.local.3.tgz",
-      "sha256": "a47c35d6107f9e4112bac20bd2c598f05dc02d444f4433fd2d61adf1df0c231f",
-      "sri": "sha512-69lnuiy5ILvZXfqGcrt18da5129UegcWq29eY4ccUjLRw+Kcooyv4i+qDU7p9+gmJVbxEiqDK9nII4+3NZAcMg==",
-      "contentSri": "sha512-6lPUtqpdeFyxjSmzp7bN4PujomV81ZuY09YCdBWHXsSWCUCvhFTKT8Gll/eFTRpxx28avFtuVjHJgaPEvNt9ag==",
-      "size": 102906,
+      "version": "0.2.0-alpha.13.local.5",
+      "filename": "clowder-ai-agent-agy-0.2.0-alpha.13.local.5.tgz",
+      "sha256": "cf62fa32d66969ae576ed3e7847ef5289c505146e08d804842e68ee0a4d3f904",
+      "sri": "sha512-4Z3aze8oUQIMEjcowZPQ4s9lOMq9JpCnU/OMXVV9z2zybof8sA3cQNwMcS2BOwHeYy5eru9Um/EUgpgbCEljsg==",
+      "contentSri": "sha512-29cwcFtOjXEVjRJtGfdM1aY43dTA9+XMXXU+l2j3HdBvBDIbwO2/jRqluJxI1/tQ9KFjFi4nbO9ew/v2wshbDQ==",
+      "size": 104606,
       "manifest": {
         "pluginId": "official.agent-agy",
-        "version": "0.2.0-alpha.13.local.3",
+        "version": "0.2.0-alpha.13.local.5",
         "contractVersion": "0.4.0-candidate.2",
         "name": "Antigravity",
         "icon": {
@@ -295,6 +295,7 @@
                 "transport": "stdio",
                 "frozenStdin": {
                   "input": "prompt",
+                  "controlMethods": ["input"],
                   "jsonLine": "{\"prompt\":{{input}}}"
                 }
               },
@@ -351,6 +352,7 @@
                 "transport": "stdio",
                 "frozenStdin": {
                   "input": "prompt",
+                  "controlMethods": ["input"],
                   "jsonLine": "{\"prompt\":{{input}}}"
                 }
               },
@@ -524,6 +526,7 @@
               "detect",
               "openSession",
               "startTurn",
+              "input",
               "cancel",
               "release",
               "quota",
@@ -1156,15 +1159,15 @@
     {
       "packageName": "@clowder-ai/agent-codex",
       "pluginId": "official.agent-codex",
-      "version": "0.2.0-alpha.14.mac.4",
-      "filename": "clowder-ai-agent-codex-0.2.0-alpha.14.mac.4.tgz",
-      "sha256": "6b1222e3ee1af8ffe41154fe774afe82c8c15db839cc072d6b496d738d0a268a",
-      "sri": "sha512-tUBEHUur3FVKhzRXPj1oEzvQn/IdRW9qqvkjSC5PAp4xecqmBoodzOo0RhBwIrUKBN22R/RhDTIp+BJk9SyR5g==",
-      "contentSri": "sha512-15jWn1TsfhQH6QEDvf1A/6NBbWYrZAuQUymA/F1zgBu07Fbi9wA8Gu9bacL2kFigiLmfDKWxfsHWoIEhCCdfNQ==",
-      "size": 138998,
+      "version": "0.2.0-alpha.14.mac.5",
+      "filename": "clowder-ai-agent-codex-0.2.0-alpha.14.mac.5.tgz",
+      "sha256": "bd29d683ff6aaff43a238624a18e369e2ef1f51e0f66d5963586db26cff497bc",
+      "sri": "sha512-V7wGzqi99XwsxJ2iSb/fthexGJEVnmgTY14MiLw77zJJvzhKozAAXsJsRs2M/Buw9A9GbJXDb3m3/dUrbyIhUg==",
+      "contentSri": "sha512-KYDhirub+UyTyDUN6Jp6JtL5k+qaNZwuepjvEX/kh5KI/RsbaCFAdE7yD7cYhGQ42dYl1lNGNdtLm+K/SgrUQQ==",
+      "size": 139543,
       "manifest": {
         "pluginId": "official.agent-codex",
-        "version": "0.2.0-alpha.14.mac.4",
+        "version": "0.2.0-alpha.14.mac.5",
         "contractVersion": "0.4.0-candidate.2",
         "name": "Codex",
         "icon": {

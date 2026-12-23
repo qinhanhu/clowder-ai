@@ -1985,7 +1985,21 @@ async function initializeApi(
                     ...(config.clientId === 'google' &&
                     config.carrier === 'acp' &&
                     sessionImplementationKey(sessionRef) === agyAdapterRef
-                      ? agyAcpMemberPreparation(catId)
+                      ? agyAcpMemberPreparation(catId, () => {
+                          const member = catRegistry.tryGet(catId)?.config;
+                          if (
+                            member?.carrier !== 'acp' ||
+                            member.agyProfile?.carrier !== 'acp' ||
+                            !member.agyProfile.enabled
+                          )
+                            return false;
+                          // Before openSession only the adapter declaration is available. The bridge
+                          // additionally checks inputAvailable for the actual session at dispatch.
+                          return (
+                            sessionImplementations.resolve(sessionRef, { catId })?.capabilities('').input ===
+                            'supported'
+                          );
+                        })
                       : {}),
                     log: app.log,
                   });

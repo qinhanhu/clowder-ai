@@ -321,6 +321,7 @@
       "message": "{1}：{0}"
     },
     "executionGroup": {
+      "publicProgress": "Progress and tool calls (no reasoning summary)",
       "thinking": "Thinking",
       "subagents": "Agents",
       "tools": "Tool calls"
@@ -616,6 +617,8 @@
       "duration": "Duration {0}"
     },
     "process": {
+      "waitingForProgress": "Waiting for the first progress update…",
+      "publicProgress": "Progress updates {0} · ",
       "processCount": "{0} process segments",
       "sum": "Tool calls: {0} succeeded · ",
       "text": "{0} failed",

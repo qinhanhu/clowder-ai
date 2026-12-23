@@ -117,6 +117,16 @@ test(
         "  else if (method === 'turn/start') {",
         "    if (params.threadId !== thread || params.input[0].text !== 'frozen App Server prompt') process.exit(24);",
         "    respond({turn:{id:'turn',status:'inProgress',items:[]}});",
+        "    const progress = (method, fields, turnId = 'turn') => send({method,params:{threadId:thread,turnId,...fields}});",
+        "    progress('item/reasoning/summaryTextDelta',{itemId:'r',summaryIndex:0,delta:'stale'},'stale-turn');",
+        "    progress('item/reasoning/summaryTextDelta',{itemId:'r',summaryIndex:0,delta:'Reading'});",
+        "    progress('item/reasoning/summaryTextDelta',{itemId:'r',summaryIndex:0,delta:' samples'});",
+        "    progress('item/reasoning/summaryTextDelta',{itemId:'r',summaryIndex:1,delta:'Comparing'});",
+        "    progress('item/completed',{item:{id:'r',type:'reasoning',summary:['Reading samples','Comparing results']}});",
+        "    progress('item/completed',{item:{id:'s',type:'reasoning',summary:['Done']}});",
+        "    progress('item/reasoning/textDelta',{itemId:'x',delta:'not a public summary'});",
+        "    progress('item/completed',{item:{id:'x',type:'reasoning',content:'not a public summary'}});",
+        "    progress('item/completed',{item:{id:'y',type:'reasoning',summary:[],text:'not a public summary'}});",
         "    const destination = join(nativeHome, 'generated_images', thread);",
         '    await mkdir(destination, {recursive: true});',
         "    const savedPath = join(destination, 'generated-item.png');",
@@ -242,6 +252,10 @@ test(
     );
     const frames = await Array.fromAsync(stream);
     await worker.actions['codex-app-server.release']({ sessionId: invocationId }, { signal: t.signal });
+    assert.deepEqual(
+      frames.filter((event) => event.type === 'thinking').map((event) => event.text),
+      ['Reading', 'Reading samples', 'Reading samples\nComparing', 'Reading samples\nComparing results', 'Done'],
+    );
     assert.deepEqual(frames.at(-1), {
       type: 'done',
       outcome: 'completed',

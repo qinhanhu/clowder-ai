@@ -1926,7 +1926,13 @@ export async function* routeSerial(
           yield msg;
           break;
         }
-        if (catSignal?.aborted) break;
+        if (catSignal?.aborted) {
+          // A drained provider can yield its stop verdict from invokeSingleCat's
+          // finally AFTER the cancelled done. Breaking here drops that verdict
+          // and its exact settlement handle, leaving the session locked forever.
+          if (service.cancellationMode === 'drain') continue;
+          break;
+        }
         if (isFinalGenerationBriefingBoundary(msg)) await materializeFinalGenerationBriefing();
         while (pendingContextProjectionMessages.length > 0) {
           const pendingMessage = pendingContextProjectionMessages.shift();

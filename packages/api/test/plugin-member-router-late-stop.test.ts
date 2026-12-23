@@ -5,7 +5,10 @@ import { pendingProviderStops } from '../src/domains/cats/services/agents/invoca
 import type { WindowsProviderHostScope } from '../src/utils/windows-provider-host.js';
 import { fixture } from './helpers/plugin-member-router-fixture.js';
 
-let createWindowsScope: typeof import('../src/utils/windows-provider-host.js').createWindowsProviderHostScope;
+type ScopeOptions = Parameters<
+  typeof import('../src/utils/windows-provider-host.js').createWindowsProviderHostScope
+>[0];
+let createWindowsScope: (options: ScopeOptions) => WindowsProviderHostScope;
 Object.assign(globalThis, {
   controlledMemberWindowsScope: (options: Parameters<typeof createWindowsScope>[0]) => createWindowsScope(options),
 });
@@ -13,23 +16,17 @@ const windowsHostUrl = new URL('../src/utils/windows-provider-host.ts', import.m
 const fixtureUrl = `data:text/javascript,${encodeURIComponent(
   `export * from ${JSON.stringify(windowsHostUrl)}; export const createWindowsProviderHostScope = globalThis.controlledMemberWindowsScope;`,
 )}`;
+// The same finalization protocol uses a synchronous host factory on Unix.
+const unixFixtureUrl = `data:text/javascript,${encodeURIComponent(
+  'export const createUnixProviderHostScope = globalThis.controlledMemberWindowsScope;',
+)}`;
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (
-      context.parentURL?.endsWith('/invocation/invoke-single-cat.ts') &&
-      specifier.endsWith('/windows-provider-host.js')
-    ) {
-      return { url: fixtureUrl, shortCircuit: true };
+    if (context.parentURL?.endsWith('/invocation/invoke-single-cat.ts')) {
+      if (specifier.endsWith('/windows-provider-host.js')) return { url: fixtureUrl, shortCircuit: true };
+      if (specifier.endsWith('/agent-adapter-platform-process.js')) return { url: unixFixtureUrl, shortCircuit: true };
     }
     return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    const loaded = nextLoad(url, context);
-    if (!url.endsWith('/invocation/invoke-single-cat.ts')) return loaded;
-    const source = loaded.source!.toString();
-    const guard = /process\.platform\s*===\s*['"]win32['"]\s*&&\s*service\.windowsProviderHosts/;
-    assert.match(source, guard);
-    return { ...loaded, source: source.replace(guard, 'service.windowsProviderHosts') };
   },
 });
 await import('../src/domains/plugin/member-sessions/router.js');
@@ -37,7 +34,7 @@ hooks.deregister();
 
 test('a controlled member forwards its original Windows Job proof and completes its own receipt', async (t) => {
   let checks = 0;
-  createWindowsScope = async ({ execution }) =>
+  createWindowsScope = ({ execution }) =>
     ({ execution, close: async () => ++checks > 1, clearEvidence: () => {} }) as WindowsProviderHostScope;
   const f = await fixture(t, true);
   const events = await f.collect();

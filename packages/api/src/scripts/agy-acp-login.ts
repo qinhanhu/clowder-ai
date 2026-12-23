@@ -2,10 +2,14 @@ import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { resolveAcpBootstrapCommand } from '../config/acp-bootstrap/acp-bootstrap-cwd.js';
 import { getAcpConfig, loadResolvedCatConfig, toAllCatConfigs } from '../config/cat-config-loader.js';
 import { isolatedOAuthEnv } from '../config/native-accounts/agy-login-environment.js';
-import { resolveAgyProfileHome } from '../config/native-accounts/agy-profile-home.js';
+import {
+  isSavedAgyAcpTransport,
+  resolveAgyProfileHome,
+  resolveSavedAgyAcpCommand,
+} from '../config/native-accounts/agy-profile-home.js';
+import { resolveProjectTemplatePath } from '../config/project-template-path.js';
 import { AcpClient } from '../domains/cats/services/agents/providers/acp/AcpClient.js';
 import { ensureAgentProfileDirectory } from '../domains/plugin/declared/agent-adapter/agent-file-resources.js';
 import { findMonorepoRoot } from '../utils/monorepo-root.js';
@@ -14,28 +18,31 @@ import { findMonorepoRoot } from '../utils/monorepo-root.js';
 export async function loginAgyAcp(argv: string[]): Promise<void> {
   const { values } = parseArgs({
     args: argv,
-    options: { cat: { type: 'string' }, help: { type: 'boolean' } },
+    options: { cat: { type: 'string' }, 'project-root': { type: 'string' }, help: { type: 'boolean' } },
     strict: true,
   });
   if (values.help) {
     process.stdout.write(
-      'Usage: pnpm agy:acp:login --cat <member-id>\nUses the saved official ACP command/Profile. Opens personal OAuth only; no model call.\n',
+      'Usage: pnpm agy:acp:login --cat <member-id> [--project-root <path>]\nUses the saved official ACP command/Profile. Opens personal OAuth only; no model call.\n',
     );
     return;
   }
   if (!values.cat || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(values.cat))
     throw new Error('Supply the saved member ID with --cat');
-  const projectRoot = findMonorepoRoot();
-  const config = toAllCatConfigs(loadResolvedCatConfig(join(projectRoot, 'cat-config.json')))[values.cat];
-  const acp = getAcpConfig(values.cat, projectRoot);
+  const projectRoot = values['project-root'] ? resolve(values['project-root']) : findMonorepoRoot();
+  const template = resolveProjectTemplatePath(projectRoot);
+  const config = toAllCatConfigs(loadResolvedCatConfig(template, { persistMigrations: false }))[values.cat];
+  const acp = getAcpConfig(values.cat, projectRoot, { persistMigrations: false });
   if (
     config?.clientId !== 'google' ||
     config.carrier !== 'acp' ||
     config.agyProfile?.carrier !== 'acp' ||
     !acp ||
-    acp.transport === 'httpstream'
+    !isSavedAgyAcpTransport(acp, config.env)
   )
     throw new Error('Save the member with AGY official ACP and its isolated Profile before logging in');
+  const command = await resolveSavedAgyAcpCommand(acp.command);
+  if (!command) throw new Error('Save the detected agy command with startup argument acp before logging in');
   const profile = config.agyProfile;
   const base =
     profile.enabled === true && profile.model === config.defaultModel && resolveAgyProfileHome(values.cat, profile);
@@ -56,7 +63,7 @@ export async function loginAgyAcp(argv: string[]): Promise<void> {
     Object.entries(isolatedOAuthEnv(profileHome)).filter((row): row is [string, string] => row[1] !== null),
   );
   const client = new AcpClient({
-    command: resolveAcpBootstrapCommand(projectRoot, acp.command),
+    command,
     args: acp.startupArgs,
     cwd: profileHome,
     env: { ...env, AGY_ACP_DEFAULT_MODEL: profile.model },

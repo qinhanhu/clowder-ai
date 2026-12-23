@@ -169,9 +169,14 @@ export class RegisteredSessionAgentService implements AgentService {
     );
   }
   get freshnessCarrierCapability(): AgentService['freshnessCarrierCapability'] {
-    const service = this.hostService();
+    const source = this.input.registry.resolve(this.input.ref, { catId: this.input.catId });
+    return this.guidanceCapability({ source, service: source?.hostService?.() });
+  }
+  private guidanceCapability({ service, source }: PreparedBinding) {
     return (
-      service?.freshnessCarrierCapability?.bind(service) ?? this.input.nativePreparation?.freshnessCarrierCapability
+      service?.freshnessCarrierCapability?.bind(service) ??
+      source?.freshnessCarrierCapability ??
+      this.input.nativePreparation?.freshnessCarrierCapability
     );
   }
   get contextCapability(): AgentService['contextCapability'] {
@@ -316,8 +321,7 @@ export class RegisteredSessionAgentService implements AgentService {
         service?.assertScopedMemberAccount?.bind(service) ?? this.input.nativePreparation?.assertScopedMemberAccount,
       resolveScopedNativeAccount:
         service?.resolveScopedNativeAccount?.bind(service) ?? this.input.nativePreparation?.resolveScopedNativeAccount,
-      freshnessCarrierCapability:
-        service?.freshnessCarrierCapability?.bind(service) ?? this.input.nativePreparation?.freshnessCarrierCapability,
+      freshnessCarrierCapability: this.guidanceCapability(binding),
       contextCapability: service?.contextCapability?.bind(service) ?? source?.contextCapability,
       contextBinding: service?.contextBinding?.bind(service),
       contextBindingForCapacity: service?.contextBindingForCapacity?.bind(service),

@@ -226,7 +226,9 @@ async function main(): Promise<void> {
   };
 
   process.once('SIGINT', interruptChild);
-  process.once('SIGTERM', terminateChild);
+  // The owner and the adapter can both request a stop. Keep handling TERM
+  // until the tree is empty and its receipt is durable. terminateChild is idempotent.
+  process.on('SIGTERM', terminateChild);
   process.once('SIGHUP', terminateChild);
   process.once('exit', () => {
     if (!childExited) signalChild('SIGKILL');

@@ -15,8 +15,19 @@ export function compileAgyAcpRoleInstructions(
   });
 }
 
-export function agyAcpMemberPreparation(catId: string) {
+export function agyAcpMemberPreparation(catId: string, admitsInput: () => boolean = () => false) {
   return {
+    nativePreparation: {
+      freshnessCarrierCapability() {
+        const available = admitsInput();
+        return {
+          provider: 'google',
+          carrier: 'agy_acp',
+          deliverySemantics: available ? 'exact_active_turn' : 'unsupported',
+          activeInvocationGuidance: available ? 'supported' : 'unsupported',
+        } as const;
+      },
+    },
     async resolveInstructions(options: AgentServiceOptions) {
       return options.registeredAcpLaunch?.agyProfile
         ? compileAgyAcpRoleInstructions(catId, options)

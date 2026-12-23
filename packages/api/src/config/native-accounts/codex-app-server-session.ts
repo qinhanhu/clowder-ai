@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import { catRegistry } from '@cat-cafe/shared';
 import type { AgentAdapterFileResource } from '@clowder-ai/agent-contract';
 import { appendCatCafeGithubWriteRouting } from '../../domains/cats/services/agents/invocation/native-session/github-write-routing.js';
-import type { PreparedProviderRequestV1 } from '../../domains/cats/services/types.js';
+import type { AgentService, PreparedProviderRequestV1 } from '../../domains/cats/services/types.js';
 import { createLiveCompanionWorkerPort } from '../../domains/concierge/live/companion/live-companion-worker-port.js';
 import type { LiveRunPort } from '../../domains/concierge/live/companion/live-native-port.js';
 import {
@@ -511,7 +511,18 @@ export function createCodexAppServerTransport(): ResolveAgentAdapterV2Transport 
         signal,
         run,
       );
+    // Only the admitted App Server adapter fences input with the active turn ID.
+    const freshnessCarrierCapability: NonNullable<AgentService['freshnessCarrierCapability']> = (options) => {
+      const available = carrier === 'app_server' && declaration.operations.includes('input') && !options?.liveCompanion;
+      return {
+        provider: 'openai_codex',
+        carrier: 'codex_app_server',
+        deliverySemantics: available ? 'exact_active_turn' : 'unsupported',
+        activeInvocationGuidance: available ? 'supported' : 'unsupported',
+      };
+    };
     return Object.assign(transport, {
+      freshnessCarrierCapability,
       contextIdentity: { provider: declaration.clientId, carrier },
       sessionLifetime: 'turn' as const,
       windowsProviderHosts: true as const,

@@ -88,6 +88,7 @@ interface TransportInvoke
   extends Pick<
     HostSessionImplementation,
     | 'contextIdentity'
+    | 'freshnessCarrierCapability'
     | 'sessionLifetime'
     | 'windowsProviderHosts'
     | 'usesSessionInstructions'
@@ -794,6 +795,9 @@ export function createAgentAdapterV2Access(
               get contextIdentity() {
                 if (lifetime.aborted) return undefined;
                 return declaredContext ?? contextIdentity;
+              },
+              get freshnessCarrierCapability() {
+                return lifetime.aborted ? undefined : nativeTransport?.freshnessCarrierCapability;
               },
               ...(memberPlans?.some(
                 ({ action, executable }) =>
