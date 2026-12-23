@@ -1,0 +1,300 @@
+Wait for a live Codex App Server connection before admitting cached external HTTPS tool names.
+
+Base official.agent-codex 0.2.0-alpha.14.mac.5
+Archive SHA-256 bd29d683ff6aaff43a238624a18e369e2ef1f51e0f66d5963586db26cff497bc
+Extract package/ into packages/agent-codex. Apply this patch from the parent of packages/.
+Run node --test packages/agent-codex/test/app-server/external-startup.test.mjs.
+Run the plugin repository's npm run pack:h9-agents and import only the Codex receipt and archive.
+Use only the existing read-only retry budget. A pending or errored catalog grants no access.
+
+diff --git a/packages/agent-codex/npm-shrinkwrap.json b/packages/agent-codex/npm-shrinkwrap.json
+index 6189384d..27cdbf5c 100644
+--- a/packages/agent-codex/npm-shrinkwrap.json
++++ b/packages/agent-codex/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-codex",
+-  "version": "0.2.0-alpha.14.mac.5",
++  "version": "0.2.0-alpha.14.mac.6",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-codex",
+-      "version": "0.2.0-alpha.14.mac.5",
++      "version": "0.2.0-alpha.14.mac.6",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-codex/package.json b/packages/agent-codex/package.json
+index 0f70fc80..e10bedfe 100644
+--- a/packages/agent-codex/package.json
++++ b/packages/agent-codex/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-codex",
+-  "version": "0.2.0-alpha.14.mac.5",
++  "version": "0.2.0-alpha.14.mac.6",
+   "description": "Adapt native Codex CLI and App Server sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-codex/plugin.yaml b/packages/agent-codex/plugin.yaml
+index 59f28b04..f80bb5b9 100644
+--- a/packages/agent-codex/plugin.yaml
++++ b/packages/agent-codex/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-codex
+-version: 0.2.0-alpha.14.mac.5
++version: 0.2.0-alpha.14.mac.6
+ contractVersion: 0.4.0-candidate.2
+ name: Codex
+ icon:
+diff --git a/packages/agent-codex/src/app-server/index.mjs b/packages/agent-codex/src/app-server/index.mjs
+index 8e176e33..6565fb17 100644
+--- a/packages/agent-codex/src/app-server/index.mjs
++++ b/packages/agent-codex/src/app-server/index.mjs
+@@ -558,6 +558,13 @@ function create() {
+                     kind: 'unknown', transient: false,
+                     rawReason: 'codex_mcp_inventory_mismatch: ' + check.reason + ' (checks=' + check.attempts + ')',
+                   } } };
++                  if (check.externalServer) {
++                    const cause = check.reason === 'external_startup_timeout' ? '启动超时' : '工具清单校验失败';
++                    yield {
++                      type: 'error', code: 'codex_mcp_inventory_mismatch', disposition: 'terminal',
++                      message: 'Codex 外部 MCP 服务 ' + check.externalServer + ' ' + cause + '，本轮尚未发送给模型。',
++                    };
++                  }
+                   yield { type: 'done', outcome: 'failed', errorCode: 'codex_mcp_inventory_mismatch' };
+                   return;
+                 }
+diff --git a/packages/agent-codex/src/app-server/mcp-inventory.mjs b/packages/agent-codex/src/app-server/mcp-inventory.mjs
+index 52de6f38..3a5d94b0 100644
+--- a/packages/agent-codex/src/app-server/mcp-inventory.mjs
++++ b/packages/agent-codex/src/app-server/mcp-inventory.mjs
+@@ -192,7 +192,7 @@ export function matchesMcpConfiguration(config, policy) {
+
+ // An in-flight server can delay admission, but cannot authorize any tool. Check
+ // the entire page first so a hard failure always takes precedence over waiting.
+-function inspectMcpInventory(payload, policy) {
++function inspectMcpInventory(payload, policy, pendingDirect = new Set()) {
+   if (!record(payload) || !Array.isArray(payload.data)) return { reason: 'invalid_response' };
+   if (payload.nextCursor != null) return { reason: 'incomplete_page' };
+   const enabled = payload.data.filter(server => server?.runtimeStatus !== 'disabled');
+@@ -204,13 +204,19 @@ function inspectMcpInventory(payload, policy) {
+     if (!record(server.tools)) return { reason: 'invalid_inventory' };
+     const tools = Object.keys(server.tools);
+     if (expected.externalDirect) {
++      if (!tools.every(toolName)) return { reason: 'invalid_tool_name' };
+       if (server.runtimeStatus === 'connected' && server.toolsError == null) {
+-        if (!tools.every(toolName)) return { reason: 'invalid_tool_name' };
++        pendingDirect.delete(server.name);
+         seen.set(server.name, new Set(tools));
+-      } else if (tools.length === 0) {
++      } else if (tools.length === 0 && !pendingDirect.has(server.name)) {
++        seen.set(server.name, new Set());
++      } else if (server.runtimeStatus === 'starting' && server.toolsError == null) {
++        // Codex can return a cached HTTPS catalog before the thread connects.
++        // Remember only its name. A later live status must attest the tools.
++        pendingDirect.add(server.name);
+         seen.set(server.name, new Set());
+       } else {
+-        return { reason: 'external_server_error' };
++        return { reason: 'external_server_error', externalServer: server.name };
+       }
+       continue;
+     }
+@@ -250,6 +256,10 @@ function inspectMcpInventory(payload, policy) {
+   }
+   if (![...policy].every(([name, expected]) => seen.has(name) || expected.optionalEmpty || expected.externalDirect))
+     return { reason: 'missing_server' };
++  for (const name of pendingDirect) {
++    if (!seen.has(name)) return { reason: 'external_server_error', externalServer: name };
++  }
++  if (pendingDirect.size) return { retry: 'external_startup_timeout', externalServer: pendingDirect.values().next().value };
+   return retry ? { retry } : { tools: seen };
+ }
+
+@@ -265,20 +275,21 @@ export async function readMcpInventory(rpc, threadId, policy, signal) {
+   // Keep the normal first RPC timeout. Bound the whole retry phase, including stalled RPCs.
+   let attempts = 0;
+   let wait = signal;
+-  let timeoutReason = 'startup_timeout';
++  const pendingDirect = new Set();
++  let timeout = { reason: 'startup_timeout' };
+   for (;;) {
+     const inventory = await rpc.request('mcpServerStatus/list', {
+       threadId, detail: 'toolsAndAuthOnly', limit: 100,
+     }, wait).catch(() => undefined);
+     attempts++;
+-    if (wait.aborted) return { reason: timeoutReason, attempts };
++    if (wait.aborted) return { ...timeout, attempts };
+     if (!inventory) return { reason: 'request_failed', attempts };
+-    const check = inspectMcpInventory(inventory, policy);
++    const check = inspectMcpInventory(inventory, policy, pendingDirect);
+     if (!check.retry) return { inventory, ...check, attempts };
+-    timeoutReason = check.retry;
+-    if (attempts > startupDelays.length) return { reason: timeoutReason, attempts };
++    timeout = { reason: check.retry, ...(check.externalServer && { externalServer: check.externalServer }) };
++    if (attempts > startupDelays.length) return { ...timeout, attempts };
+     if (attempts === 1) wait = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+     await delay(startupDelays[attempts - 1], undefined, { signal: wait }).catch(() => undefined);
+-    if (wait.aborted) return { reason: timeoutReason, attempts };
++    if (wait.aborted) return { ...timeout, attempts };
+   }
+ }
+diff --git a/packages/agent-codex/test/app-server/external-startup.test.mjs b/packages/agent-codex/test/app-server/external-startup.test.mjs
+new file mode 100644
+index 00000000..01e24a32
+--- /dev/null
++++ b/packages/agent-codex/test/app-server/external-startup.test.mjs
+@@ -0,0 +1,150 @@
++import assert from 'node:assert/strict';
++import { PassThrough } from 'node:stream';
++import { test } from 'node:test';
++import plugin from '../../src/index.mjs';
++import { matchesMcpInventory, parseMcpPolicy, readMcpInventory } from '../../src/app-server/mcp-inventory.mjs';
++
++const server = 'external-docs';
++const url = 'https://docs.example.invalid/mcp';
++const threadId = '019a643b-2c83-7d82-81fc-b1b6498e2f8a';
++const sessionId = 'session';
++const direct = parseMcpPolicy([{ name: server, externalDirect: true }]);
++const row = (runtimeStatus, overrides = {}) => ({
++  name: server, runtimeStatus, tools: { read_document: {} }, toolsError: null, ...overrides,
++});
++const page = (...data) => ({ data, nextCursor: null });
++
++async function run(t, inventory, requiredTools = []) {
++  const app = plugin.create().start();
++  const stdout = new PassThrough();
++  const requests = [];
++  let reads = 0;
++  const send = frame => stdout.write(JSON.stringify(frame) + '\n');
++  const child = {
++    stdout, stderr: [], exit: [],
++    async write(bytes) {
++      const { id, method } = JSON.parse(Buffer.from(bytes).toString('utf8'));
++      if (id === undefined) return;
++      requests.push(method);
++      const reply = result => send({ id, result });
++      if (method === 'initialize') return reply({ userAgent: 'clowder-ai/0.180.0 (fixture)' });
++      if (method === 'config/read') return reply({ config: { mcp_servers: { [server]: { url, enabled: true } } } });
++      if (method === 'account/read')
++        return reply({ account: { type: 'chatgpt' }, userId: 'test', workspaceRouting: { chatgptAccountId: 'test' } });
++      if (method === 'thread/start') return reply({ thread: { id: threadId, cwd: '/fixture', modelProvider: 'openai' } });
++      if (method === 'mcpServerStatus/list') return reply(inventory(reads++));
++      if (method === 'turn/start') {
++        reply({ turn: { id: 'turn', status: 'inProgress' } });
++        return send({ method: 'turn/completed', params: { threadId, turn: { id: 'turn', status: 'completed' } } });
++      }
++      throw new Error('unexpected RPC: ' + method);
++    },
++    async endInput() { stdout.end(); },
++    async terminate() { stdout.end(); },
++  };
++  t.after(() => app.stop());
++  const context = { signal: t.signal, nativeRuntime: { openProcess: async () => child, authorizeAccount: async () => true } };
++  const opened = await app.actions['codex-app-server.openSession']({
++    sessionId, cwd: '/fixture', nativePolicy: { sandbox: 'read-only', approvalPolicy: 'never' },
++    mcpPolicy: [],
++    nativeMcp: { legacy: false, definitions: [{ name: server, externalHttpsUrl: url }], externalHttp: [{ name: server, url }] },
++  }, context);
++  assert.equal(opened.ok, true, JSON.stringify(opened));
++  const events = await Array.fromAsync(app.actions['codex-app-server.startTurn']({
++    sessionId, invocationId: 'test', prompt: 'fixture', requiredTools,
++  }, context));
++  return {
++    events, reads,
++    turns: requests.filter(m => m === 'turn/start').length,
++    starts: requests.filter(m => m === 'thread/start').length,
++  };
++}
++
++test('direct HTTPS waits for live inventory before exactly one turn', async t => {
++  const cached = page(row('starting'));
++  assert.equal(matchesMcpInventory(cached, direct), false);
++  const result = await run(t, n => n ? page(row('connected')) : cached);
++  assert.equal(result.events.at(-1).outcome, 'completed', JSON.stringify(result.events));
++  assert.equal(result.reads, 2);
++  assert.equal(result.turns, 1);
++  assert.equal(result.starts, 1);
++});
++
++test('a stale direct tool never satisfies a required tool after reconnect', async t => {
++  const result = await run(t, n => page(n ? row('connected', { tools: { other: {} } }) : row('starting')), [server + '::read_document']);
++  assert.equal(result.events.at(-1).errorCode, 'required_tools_unavailable');
++  assert.equal(result.reads, 2);
++  assert.equal(result.turns, 0);
++});
++
++test('malformed, unrecognized, failed and ambiguous servers remain blocked', async t => {
++  for (const inventory of [
++    page(row('authenticationRequired')), page(row('failed')), page(row('cancelled')),
++    page(row('starting', { toolsError: 'private fixture error' })), page(row('starting', { tools: { 'bad name': {} } })),
++    page(row('starting'), row('connected')), page(row('starting'), row('connected', { name: 'unknown' })),
++    page(row('unrecognized')), page(row(null)),
++  ]) {
++    const result = await run(t, () => inventory);
++    assert.equal(result.events.at(-1).errorCode, 'codex_mcp_inventory_mismatch');
++    assert.equal(result.reads, 1);
++    assert.equal(result.turns, 0);
++    assert.doesNotMatch(JSON.stringify(result.events), /private fixture error|example\.invalid|bad name/);
++  }
++});
++
++test('a cancelled direct inventory wait cannot admit the cached tools', async () => {
++  const signal = AbortSignal.timeout(60);
++  const checked = await readMcpInventory({ request: async () => page(row('starting')) }, threadId, direct, signal);
++  assert.equal(signal.aborted, true);
++  assert.equal(checked.tools, undefined);
++});
++
++test('cached direct tools never authorize a turn if the server disappears, fails or requires login', async t => {
++  for (const final of [page(), page(row('failed', { tools: {} })), page(row('authenticationRequired', { tools: {} }))]) {
++    const result = await run(t, n => n ? final : page(row('starting')));
++    assert.equal(result.reads, 2);
++    assert.equal(result.turns, 0);
++    assert.equal(result.events.at(-1).errorCode, 'codex_mcp_inventory_mismatch');
++  }
++});
++
++test('a direct startup timeout reports the admitted server without private error details', { timeout: 7000 }, async t => {
++  const result = await run(t, () => page(row('starting')));
++  assert.ok(result.reads > 1 && result.reads <= 8);
++  assert.equal(result.turns, 0);
++  assert.equal(result.events.at(-1).errorCode, 'codex_mcp_inventory_mismatch');
++  assert.match(result.events.find(e => e.type === 'error').message, /external-docs.*超时/);
++  assert.doesNotMatch(JSON.stringify(result.events), /read_document|example\.invalid/);
++});
++
++test('terminal direct errors identify only the approved server with no raw error or cached tools', async t => {
++  const result = await run(t, () => page(row('failed', { toolsError: 'private fixture error' })));
++  assert.equal(result.turns, 0);
++  assert.equal(result.reads, 1);
++  assert.match(result.events.find(e => e.type === 'error').message, /external-docs/);
++  assert.doesNotMatch(JSON.stringify(result.events), /private fixture error|read_document|example\.invalid/);
++});
++
++test('two direct catalogs and the gateway must pass on the same fresh page', async t => {
++  const policy = parseMcpPolicy([
++    { name: server, externalDirect: true },
++    { name: 'second', externalDirect: true },
++    { name: 'cat-cafe', scopedGateway: true },
++  ]);
++  const gateway = row('connected', { name: 'cat-cafe', tools: { list: {} } });
++  const second = row('connected', { name: 'second', tools: { other: {} } });
++  const pages = [
++    page(row('starting'), second, gateway),
++    page(row('starting', { tools: {} }), second, gateway),
++    page(row('connected', { tools: { live: {} } }), second, gateway),
++  ];
++  const checked = await readMcpInventory({ request: async () => pages.shift() }, threadId, policy, t.signal);
++  assert.equal(checked.attempts, 3);
++  assert.deepEqual(checked.tools.get(server), new Set(['live']));
++  assert.deepEqual(checked.tools.get('second'), new Set(['other']));
++  assert.deepEqual(checked.tools.get('cat-cafe'), new Set(['list']));
++  const broken = page(row('starting'), second, { ...gateway, runtimeStatus: 'failed' });
++  const blocked = await readMcpInventory({ request: async () => broken }, threadId, policy, t.signal);
++  assert.equal(blocked.attempts, 1);
++  assert.equal(blocked.reason, 'not_connected');
++});
