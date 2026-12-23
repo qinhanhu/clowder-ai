@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -109,6 +109,85 @@ describe('TranscriptReader', () => {
       const result = await reader.readEvents('nonexistent', 'thread-1', 'opus');
       assert.equal(result.events.length, 0);
       assert.equal(result.total, 0);
+    });
+  });
+
+  describe('large sealed archives', () => {
+    async function archive() {
+      const { TranscriptReader } = await loadModules();
+      const reader = new TranscriptReader({ dataDir: tmpDir });
+      const args = ['sess-abc', 'thread-1', 'opus'];
+      const dir = reader.getSessionDir(args[1], args[2], args[0]);
+      await mkdir(dir, { recursive: true });
+      const offsets = [];
+      let text = '';
+      for (let eventNo = 0; eventNo < 300; eventNo++) {
+        if (eventNo % 100 === 0) offsets.push(Buffer.byteLength(text));
+        text += `${JSON.stringify({
+          v: 1,
+          t: eventNo,
+          threadId: args[1],
+          catId: args[2],
+          sessionId: args[0],
+          eventNo,
+          event: { type: 'text', content: '归档🐱'.repeat(100) },
+        })}\n`;
+      }
+      await writeFile(join(dir, 'events.jsonl'), text);
+      const index = { v: 1, eventCount: 300, stride: 100, offsets };
+      const saveIndex = () => writeFile(join(dir, 'index.json'), JSON.stringify(index));
+      await saveIndex();
+      return { reader, args, index, saveIndex };
+    }
+
+    test('an expired seal hook cannot crash the host after returning a partial page', async () => {
+      const { reader, args } = await archive();
+      const hook = new AbortController();
+      const signal = AbortSignal.any([hook.signal, AbortSignal.timeout(5000)]);
+      const first = await reader.readEvents(...args, undefined, 5, signal, true);
+      assert.equal(first.nextCursor.eventNo, 5);
+      hook.abort(new DOMException('seal deadline', 'TimeoutError'));
+      // A late stream error used to escape the already-resolved read on the next I/O tick.
+      const next = await reader.readEvents(...args, first.nextCursor, 5);
+      assert.deepEqual(
+        next.events.map((row) => row.eventNo),
+        [5, 6, 7, 8, 9],
+      );
+    });
+
+    test('cancelling a scan while a visitor is running stops delivery and preserves the error', async () => {
+      const { reader, args } = await archive();
+      const controller = new AbortController();
+      const reason = new Error('visitor cancelled');
+      let visited = 0;
+      await assert.rejects(
+        reader.scanEvents(
+          ...args,
+          () => {
+            visited++;
+            controller.abort(reason);
+          },
+          controller.signal,
+        ),
+        (error) => error === reason,
+      );
+      assert.equal(visited, 1);
+    });
+
+    test('deep pages keep UTF-8 coordinates and fall back if the sparse index is stale', async () => {
+      const { reader, args, index, saveIndex } = await archive();
+      for (const offset of [index.offsets[2], index.offsets[1], 9999999, index.offsets[1] + 2]) {
+        index.offsets[2] = offset;
+        await saveIndex();
+        const page = await reader.readEvents(...args, { eventNo: 297 }, 4);
+        assert.deepEqual(
+          page.events.map((row) => row.eventNo),
+          [297, 298, 299],
+        );
+        assert.equal(page.events[0].event.content, '归档🐱'.repeat(100));
+        assert.equal(page.total, 300);
+        assert.equal(page.nextCursor, undefined);
+      }
     });
   });
 

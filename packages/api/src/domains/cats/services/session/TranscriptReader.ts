@@ -8,15 +8,14 @@
  * - Full-text search across events and digests
  */
 
-import { createReadStream } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { sliceUnicodeSafe } from '../../../../utils/unicode-safe-slice.js';
 import { normalizeTranscriptEvent } from './TranscriptEventEnvelope.js';
 import { formatEventsHandoff, type HandoffInvocationSummary } from './TranscriptFormatter.js';
 import { TranscriptInvocationReader } from './transcript-index/TranscriptInvocationReader.js';
 import type { IndexedSession } from './transcript-index/transcript-invocation-index-types.js';
+import { pageLines, parseTranscriptLine, transcriptLines } from './transcript-lines.js';
 
 export interface TranscriptEvent {
   v: number;
@@ -117,32 +116,18 @@ export class TranscriptReader {
 
     // Read events using streaming
     const events: TranscriptEvent[] = [];
-    let lineNo = 0;
+    let seen = 0;
 
-    const rl = createInterface({
-      input: createReadStream(jsonlPath, { encoding: 'utf-8', signal }),
-      crlfDelay: Infinity,
-    });
-
-    for await (const line of rl) {
-      signal?.throwIfAborted();
-      if (line.trim().length === 0) continue;
-      if (lineNo >= startEventNo && events.length < limit) {
-        try {
-          const event = normalizeTranscriptEvent(JSON.parse(line));
-          if (event) events.push(event);
-        } catch {
-          /* skip malformed lines */
-        }
-      }
-      lineNo++;
-      // Early exit: we've collected enough and passed our window
-      if (events.length >= limit && lineNo > startEventNo + limit) {
-        break;
-      }
+    for await (const { line, lineNo } of pageLines(jsonlPath, index, startEventNo, signal)) {
+      seen = lineNo + 1;
+      if (lineNo < startEventNo) continue;
+      // Keep one row of lookahead for archives without an index.
+      if (events.length >= limit) break;
+      const event = parseTranscriptLine(line);
+      if (event) events.push(event);
     }
 
-    const total = index?.eventCount ?? lineNo;
+    const total = index?.eventCount ?? seen;
     const lastEvent = events.length > 0 ? events[events.length - 1] : undefined;
     const lastEventNo = lastEvent ? lastEvent.eventNo : startEventNo;
     const hasMore = lastEventNo + 1 < total;
@@ -329,10 +314,7 @@ export class TranscriptReader {
           try {
             const rows = (await this.hasPendingSeal(sessionDir))
               ? this.readPendingEvents(sessionId, threadId, catId)
-              : createInterface({
-                  input: createReadStream(join(sessionDir, 'events.jsonl'), 'utf-8'),
-                  crlfDelay: Infinity,
-                });
+              : transcriptLines(join(sessionDir, 'events.jsonl'));
             for await (const row of rows) {
               const line = typeof row === 'string' ? row : JSON.stringify(row);
               if (line.toLowerCase().includes(needle)) {
@@ -438,19 +420,8 @@ export class TranscriptReader {
       }
       return { present: true, eventCount };
     }
-    const rl = createInterface({
-      input: createReadStream(jsonlPath, { encoding: 'utf-8', signal }),
-      crlfDelay: Infinity,
-    });
-    for await (const line of rl) {
-      signal?.throwIfAborted();
-      if (line.trim().length === 0) continue;
-      let event: TranscriptEvent | undefined;
-      try {
-        event = normalizeTranscriptEvent(JSON.parse(line));
-      } catch {
-        /* skip malformed lines */
-      }
+    for await (const line of transcriptLines(jsonlPath, signal)) {
+      const event = parseTranscriptLine(line);
       if (!event) continue;
       eventCount += 1;
       await visitor(event);
@@ -509,20 +480,9 @@ export class TranscriptReader {
     }
 
     const events: TranscriptEvent[] = [];
-    const rl = createInterface({
-      input: createReadStream(jsonlPath, { encoding: 'utf-8', signal }),
-      crlfDelay: Infinity,
-    });
-
-    for await (const line of rl) {
-      signal?.throwIfAborted();
-      if (line.trim().length === 0) continue;
-      try {
-        const event = normalizeTranscriptEvent(JSON.parse(line));
-        if (event) events.push(event);
-      } catch {
-        /* skip malformed */
-      }
+    for await (const line of transcriptLines(jsonlPath, signal)) {
+      const event = parseTranscriptLine(line);
+      if (event) events.push(event);
     }
 
     return events;

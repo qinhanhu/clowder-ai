@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { getAcpConfig, loadResolvedCatConfig, toAllCatConfigs } from '../config/cat-config-loader.js';
 import { isolatedOAuthEnv } from '../config/native-accounts/agy-login-environment.js';
+import { prepareAgyNativeKeychain } from '../config/native-accounts/agy-private-keychain.js';
 import {
   isSavedAgyAcpTransport,
   resolveAgyProfileHome,
@@ -13,6 +14,13 @@ import { resolveProjectTemplatePath } from '../config/project-template-path.js';
 import { AcpClient } from '../domains/cats/services/agents/providers/acp/AcpClient.js';
 import { ensureAgentProfileDirectory } from '../domains/plugin/declared/agent-adapter/agent-file-resources.js';
 import { findMonorepoRoot } from '../utils/monorepo-root.js';
+
+/** ACP refreshes credentials under its own HOME, separate from the CLI profile and the operator. */
+export async function prepareAgyAcpLoginHome(base: string, prepareKeychain = prepareAgyNativeKeychain) {
+  const profileHome = await ensureAgentProfileDirectory(await realpath(base), 'acp');
+  await prepareKeychain({ profileHome });
+  return profileHome;
+}
 
 /** Run by the operator after selecting and saving this member's official ACP path. */
 export async function loginAgyAcp(argv: string[]): Promise<void> {
@@ -47,8 +55,7 @@ export async function loginAgyAcp(argv: string[]): Promise<void> {
   const base =
     profile.enabled === true && profile.model === config.defaultModel && resolveAgyProfileHome(values.cat, profile);
   if (!base) throw new Error('Save the member with an enabled matching AGY ACP profile before logging in');
-  const physical = await realpath(base);
-  const profileHome = await ensureAgentProfileDirectory(physical, 'acp');
+  const profileHome = await prepareAgyAcpLoginHome(base);
   await ensureAgentProfileDirectory(profileHome, '.gemini/config');
   const settingsRoot = await ensureAgentProfileDirectory(profileHome, '.gemini/antigravity-acp');
   const settings = join(settingsRoot, 'settings.json');

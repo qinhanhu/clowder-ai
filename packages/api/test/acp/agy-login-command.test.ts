@@ -1,10 +1,28 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { prepareAgyAcpLoginHome } from '../../src/scripts/agy-acp-login.js';
+
+test('ACP prepares credential storage inside its own home and refuses unsafe keychain setup before OAuth', async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'agy-acp-home-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const homes: string[] = [];
+  const home = await prepareAgyAcpLoginHome(base, async ({ profileHome }) => {
+    homes.push(profileHome);
+  });
+  assert.equal(home, join(base, 'acp'));
+  assert.deepEqual(homes, [home]);
+  await assert.rejects(
+    prepareAgyAcpLoginHome(base, async () => {
+      throw new Error('non-private keychain');
+    }),
+    /non-private keychain/,
+  );
+});
 
 test('ACP login reads the selected project template without requiring obsolete cat-config.json', () => {
   const root = fileURLToPath(new URL('../../../../', import.meta.url));
