@@ -1592,7 +1592,7 @@ describe('unmodified runtime and project chat bindings', () => {
       const interactionId = 'agy-pretool-1';
       const blockId = `runtime-interaction:${interactionId}`;
       const ref = { threadId: data.threadId, messageId: 'approval-1', blockId };
-      const record: RuntimeInteractionRecord = {
+      const record = {
         request: {
           version: 1,
           kind: 'approval',
@@ -1615,7 +1615,7 @@ describe('unmodified runtime and project chat bindings', () => {
         revision: 1,
         cardRef: ref,
         updatedAt: 1,
-      };
+      } satisfies RuntimeInteractionRecord;
       data.questions = { [interactionId]: { record, current: true, refresh: vi.fn() } };
       const call = { executionRef: 'run-1', toolUseId: 'call-1', label: 'git status -sb' };
       data.messages[1].toolEvents = [
@@ -1630,10 +1630,54 @@ describe('unmodified runtime and project chat bindings', () => {
         timestamp: data.messages[1].timestamp + 1,
         extra: { runtimeInteractionCard: { version: 1, interactionId, blockId, requestKind: 'approval' } },
       });
+      for (const [op, args] of [
+        ['read_file', { Path: '/mounted/fixture/SKILL.md', resolvedPath: '/source/fixture/SKILL.md' }],
+        ['edit_file', { Path: '/work/fixture.txt', Target: 'before', Replacement: 'after' }],
+      ] as const) {
+        const id = `agy-${op}`;
+        const source = { ...provider, requestId: id };
+        const cardRef = { threadId: data.threadId, messageId: id, blockId: `runtime-interaction:${id}` };
+        const title = `AGY 请求执行 ${op}`;
+        const fileRecord: RuntimeInteractionRecord = {
+          ...record,
+          cardRef,
+          source: { kind: 'provider_request', provider: source },
+          request: {
+            ...record.request,
+            provider: source,
+            interactionId: id,
+            title,
+            description: JSON.stringify({ args }),
+          },
+        };
+        data.questions[id] = { record: fileRecord, current: true, refresh: vi.fn() };
+        data.messages.push({
+          id,
+          type: 'assistant',
+          catId: 'codex',
+          content: title,
+          timestamp: data.messages.at(-1)!.timestamp + 1,
+          extra: {
+            runtimeInteractionCard: {
+              version: 1,
+              interactionId: id,
+              blockId: cardRef.blockId,
+              requestKind: 'approval',
+            },
+          },
+        });
+      }
     });
     try {
       const card = w.document.querySelector('[data-mid="approval-1"]');
       expect(card.textContent).toContain('git status -sb');
+      const read = w.document.querySelector('[data-mid="agy-read_file"]');
+      const edit = w.document.querySelector('[data-mid="agy-edit_file"]');
+      expect(read.textContent).toContain('/mounted/fixture/SKILL.md');
+      expect(read.textContent).toContain('/source/fixture/SKILL.md');
+      expect(edit.textContent).toContain('/work/fixture.txt');
+      expect(edit.textContent).toContain('after');
+      for (const file of [read, edit]) expect(file.querySelectorAll('[data-act="runtimeRespond"]')).toHaveLength(3);
       const buttons = Array.from(card.querySelectorAll('[data-act="runtimeRespond"]')) as HTMLElement[];
       expect(buttons.map((button) => button.textContent?.trim()).sort()).toEqual(
         ['允许本次执行', '拒绝', '取消'].sort(),

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { catRegistry } from '@cat-cafe/shared';
@@ -18,34 +18,61 @@ const owner = {
 const command = 'git status -sb';
 
 // Match the ACP request, repeated status updates and surprising end_turn observed on a real denial.
-const fake = [
-  'if (args.includes("--version")) { console.log("AGY 1.5.26"); return; }',
-  'assert.deepEqual(args, ["acp"]);',
-  'const sessionId = "agy-permission-fixture";',
-  'const update = update => send({jsonrpc:"2.0",method:"session/update",params:{sessionId,update}});',
-  'const text = text => update({sessionUpdate:"agent_message_chunk",content:{type:"text",text}});',
-  'const rawInput = {CommandLine:"git status -sb", WaitMsBeforeAsync:1000, toolSummary:"Check working tree"};',
-  'const toolCall = {toolCallId:"tool-1",sessionUpdate:"tool_call",kind:"execute",status:"pending",name:"run_command",title:rawInput.CommandLine,args:rawInput,rawInput};',
-  'const options = [{kind:"allow_once",optionId:"allow"},{kind:"reject_once",optionId:"deny"}];',
-  'let turn;',
-  'for await (const line of require("node:readline").createInterface({input:process.stdin})) {',
-  '  const {id,method,result} = JSON.parse(line);',
-  '  const reply = result => send({jsonrpc:"2.0",id,result});',
-  '  if (method==="initialize") reply({agentCapabilities:{_meta:{antigravity:{systemPrompt:{append:true}}}}});',
-  '  if (method==="session/new") reply({sessionId,models:{currentModelId:"fixture-model"}});',
-  '  if (method==="session/prompt") {',
-  '    turn=id; text("checking"); update({...toolCall,status:"in_progress"}); update(toolCall);',
-  '    send({jsonrpc:"2.0",id:"approval",method:"session/request_permission",params:{sessionId,toolCall,options}});',
-  '  } else if (id==="approval") {',
-  '    const ok=result.outcome.outcome==="selected" && result.outcome.optionId==="allow";',
-  '    update({...toolCall,sessionUpdate:"tool_call_update",status:ok?"completed":"failed",rawOutput:ok?"ok":"permission check failed"});',
-  '    if (ok) text("checked");',
-  '    send({jsonrpc:"2.0",id:turn,result:{stopReason:"end_turn"}});',
-  '  }',
-  '}',
-];
+function fake(operation, target, parallel) {
+  return [
+    'if (args.includes("--version")) { console.log("AGY 1.5.26"); return; }',
+    'assert.deepEqual(args, ["acp"]);',
+    'const sessionId = "agy-permission-fixture";',
+    'const update = update => send({jsonrpc:"2.0",method:"session/update",params:{sessionId,update}});',
+    'const text = text => update({sessionUpdate:"agent_message_chunk",content:{type:"text",text}});',
+    `const name = ${JSON.stringify(operation)};`,
+    `const file = ${JSON.stringify(target)};`,
+    'const Path = file === "skill" ? join(process.env.GEMINI_HOME, "config", "skills", "receive-review", "SKILL.md") : file;',
+    'const kind = name === "run_command" ? "execute" : name === "read_file" ? "read" : "edit";',
+    'const rawInput = kind === "execute" ? {CommandLine:"git status -sb", WaitMsBeforeAsync:1000, toolSummary:"Check working tree"} :',
+    '  name === "edit_file" ? { Path, Replacement:"after", Target:"before" } : name === "write_file" ? {Path,Content:"after"} : {Path};',
+    'const toolCall = {toolCallId:"tool-1",sessionUpdate:"tool_call",kind,status:"pending",name,title:rawInput.CommandLine ?? "File "+Path,args:rawInput,rawInput};',
+    'const options = [{kind:"allow_once",optionId:"allow"},{kind:"reject_once",optionId:"deny"}];',
+    'const calls = new Map([["approval",toolCall]]);',
+    ...(parallel
+      ? [
+          'const next = {Path: Path+".second"};',
+          'calls.set("other",{...toolCall,toolCallId:"tool-2",title:"File "+next.Path,args:next,rawInput:next});',
+        ]
+      : []),
+    'let turn;',
+    'for await (const line of require("node:readline").createInterface({input:process.stdin})) {',
+    '  const {id,method,result} = JSON.parse(line);',
+    '  const reply = result => send({jsonrpc:"2.0",id,result});',
+    '  if (method==="initialize") reply({agentCapabilities:{_meta:{antigravity:{systemPrompt:{append:true}}}}});',
+    '  if (method==="session/new") reply({sessionId,models:{currentModelId:"fixture-model"}});',
+    '  if (method==="session/prompt") {',
+    '    if (file === "skill") assert.equal(await fs.readFile(Path,"utf8"), "fixture");',
+    '    turn=id; text("checking");',
+    '    for (const [requestId,call] of calls) {',
+    '      update({...call,status:"in_progress"}); update(call);',
+    '      send({jsonrpc:"2.0",id:requestId,method:"session/request_permission",params:{sessionId,toolCall:call,options}});',
+    '    }',
+    '  } else if (calls.has(id)) {',
+    '    const call = calls.get(id); calls.delete(id);',
+    '    const ok=result.outcome.outcome==="selected" && result.outcome.optionId==="allow";',
+    '    update({...call,sessionUpdate:"tool_call_update",status:ok?"completed":"failed",rawOutput:ok?"ok":"permission check failed"});',
+    '    if (calls.size) continue;',
+    '    if (ok) text("checked");',
+    '    send({jsonrpc:"2.0",id:turn,result:{stopReason:"end_turn"}});',
+    '  }',
+    '}',
+  ];
+}
 
 function approvalService(f, decisionId, cards) {
+  if (decisionId === 'unavailable') {
+    return {
+      async request() {
+        throw new Error('fixture offline');
+      },
+    };
+  }
   const publisher = new MessageRuntimeInteractionCardPublisher({
     messageStore: f.messageStore,
     socketManager: { broadcastToRoom: (rooms, event, payload) => cards.push({ rooms, event, payload }) },
@@ -58,12 +85,26 @@ function approvalService(f, decisionId, cards) {
       isLive: publisher.isLive.bind(publisher),
       async publish(request, cardRef) {
         await publisher.publish(request, cardRef);
-        cards.at(-1).request = request;
+        const card = cards.find(
+          ({ payload }) => payload.message.extra.runtimeInteractionCard.interactionId === request.interactionId,
+        );
+        card.request = request;
+        let choice = decisionId;
+        if (decisionId === 'changed') {
+          await writeFile(join(f.workspace, 'sample.txt'), 'changed during approval');
+          choice = 'allow_once';
+        }
+        if (decisionId === 'parallel') {
+          // The Host accepts only one live provider card per invocation.
+          // Keep the first pending while the peer sends its second request.
+          if (request.provider.requestId === 'tool-1') await new Promise((resolve) => setTimeout(resolve, 125));
+          choice = request.provider.requestId === 'tool-1' ? 'allow_once' : 'reject_once';
+        }
         await service.respond({
           interactionId: request.interactionId,
           cardRef,
           ownerUserId: owner.userId,
-          response: { kind: 'decision', decisionId },
+          response: { kind: 'decision', decisionId: choice },
         });
       },
     },
@@ -71,76 +112,141 @@ function approvalService(f, decisionId, cards) {
   return service;
 }
 
-for (const decision of ['allow_once', 'reject_once', 'cancel', 'no-bridge', 'policy-deny']) {
-  test(`AGY ACP command approval and terminal outcome with ${decision}`, { timeout: 25_000 }, async (t) => {
-    const f = await prepareWiring(t, ['gemini']);
-    const catId = owner.catId;
-    const model = 'fixture-model';
-    const acp = { command: 'agy', startupArgs: ['acp'], transport: 'stdio' };
-    if (decision === 'policy-deny') acp.permissionPolicy = 'deny';
-    const agyProfile = {
-      homeRoot: join(f.root, 'profiles'),
-      enabled: true,
-      carrier: 'acp',
-      model,
-      autoApprove: true,
-      trustedWorkspaces: [],
-    };
-    await writeFile(join(f.root, 'cat-template.json'), JSON.stringify({ breeds: [{ variants: [{ catId, acp }] }] }));
-    await f.register(catId, fake, {
-      clientId: 'google',
-      carrier: 'acp',
-      defaultModel: model,
-      accountRef: 'gemini',
-      configurationSource: 'managed_account',
-      agyProfile,
-    });
-    const binding = freezeExecutionAccountBinding({
-      catId,
-      catConfig: catRegistry.tryGet(catId).config,
-      model,
-      workspace: { workingDirectory: f.workspace, workingProjectRoot: f.root, usesDefaultWorkspace: false },
-    });
-    const cards = [];
-    const result = await Array.fromAsync(
-      f.service(catId).invoke('start', {
-        invocationId: owner.invocationId,
-        hostSessionId: 'acp-host-fixture',
-        workingDirectory: f.workspace,
-        executionAccountProjectRoot: f.root,
-        executionAccount: binding.executionAccount,
-        executionPreferences: binding.executionPreferences,
-        registeredAcpLaunch: binding.registeredAcpLaunch,
-        auditContext: owner,
-        runtimeInteractionPort: decision === 'no-bridge' ? undefined : approvalService(f, decision, cards),
-        beforeProviderLaunch: async (prepared) => assert.ok(prepared.nativeInstructions.length),
-        signal: t.signal,
-      }),
-    );
-    assert.equal(result.find((event) => event.type === 'text')?.content, 'checking');
-    assert.equal(cards.length, ['no-bridge', 'policy-deny'].includes(decision) ? 0 : 1);
-    if (cards.length) {
-      const [{ rooms, event, payload, request }] = cards;
-      assert.equal(event, 'connector_message');
-      assert.ok(rooms.includes(`thread:${owner.threadId}`));
-      assert.deepEqual(request.owner, owner);
-      assert.equal(payload.message.extra.runtimeInteractionCard.requestKind, 'approval');
-      assert.equal(JSON.parse(request.description).args.CommandLine, command);
-      assert.equal(JSON.parse(request.description).cwd, f.workspace);
-      assert.deepEqual(
-        request.decisions.map((item) => item.id),
-        ['allow_once', 'reject_once', 'cancel'],
+function assertParallelDecisions(cards, result) {
+  assert.equal(cards.length, 2);
+  assert.deepEqual(
+    cards.map((card) => card.request.provider.requestId),
+    ['tool-1', 'tool-2'],
+  );
+  assert.equal(new Set(cards.map((card) => card.request.interactionId)).size, 2);
+  const outcomes = new Map(
+    result.filter((e) => e.type === 'tool_result').map((e) => [e.toolUseId, e.toolResultStatus]),
+  );
+  assert.equal(outcomes.get('tool-1'), 'ok');
+  assert.equal(outcomes.get('tool-2'), 'error');
+  assert.equal(result.at(-1).errorCode, 'native_permission_denied');
+}
+
+function assertApprovalCard(cards, f, operation, location, file) {
+  const [{ rooms, event, payload, request }] = cards;
+  assert.equal(event, 'connector_message');
+  assert.ok(rooms.includes(`thread:${owner.threadId}`));
+  assert.deepEqual(request.owner, owner);
+  assert.equal(payload.message.extra.runtimeInteractionCard.requestKind, 'approval');
+  const { args } = JSON.parse(request.description);
+  assert.ok(request.title.endsWith(operation));
+  if (operation === 'run_command') assert.equal(args.CommandLine, command);
+  else if (location === 'skill') {
+    assert.ok(args.Path.endsWith(join('receive-review', 'SKILL.md')));
+    assert.equal(args.resolvedPath, join(f.root, 'published-skill', 'SKILL.md'));
+  } else assert.equal(args.Path, file);
+  if (operation === 'edit_file') assert.equal(args.Replacement, 'after');
+  assert.equal(JSON.parse(request.description).cwd, f.workspace);
+  assert.deepEqual(
+    request.decisions.map((item) => item.id),
+    ['allow_once', 'reject_once', 'cancel'],
+  );
+}
+
+function assertOutcome(result, cards, decision, f, operation, location, file) {
+  assert.equal(result.find((event) => event.type === 'text')?.content, 'checking');
+  if (decision === 'parallel') return assertParallelDecisions(cards, result);
+  const blocked = ['no-bridge', 'policy-deny', 'blocked'].includes(decision);
+  const error = result.find((event) => event.type === 'error')?.error;
+  assert.equal(cards.length, blocked || decision === 'unavailable' ? 0 : 1, error);
+  if (cards.length) assertApprovalCard(cards, f, operation, location, file);
+  const allowed = decision === 'allow_once';
+  assert.equal(
+    result.some((event) => event.content === 'checked'),
+    allowed,
+  );
+  assert.equal(result.at(-1).providerOutcome, allowed ? 'completed' : 'failed');
+  if (!allowed) {
+    assert.equal(result.at(-1).errorCode, 'native_permission_denied');
+    const expected = { unavailable: /未能取得/, changed: /文件或路径已变化/ };
+    assert.match(error, expected[decision] ?? (blocked ? /未发起审批/ : /未获批准/));
+  }
+}
+
+for (const [operation, location, decision] of [
+  ...['allow_once', 'reject_once', 'cancel', 'no-bridge', 'policy-deny'].map((decision) => [
+    'run_command',
+    'workspace',
+    decision,
+  ]),
+  ['read_file', 'skill', 'allow_once'],
+  ['read_file', 'skill', 'reject_once'],
+  ['read_file', 'workspace', 'allow_once'],
+  ['read_file', 'workspace', 'parallel'],
+  ['edit_file', 'workspace', 'allow_once'],
+  ['write_file', 'workspace', 'reject_once'],
+  ['write_file', 'workspace', 'allow_once'],
+  ['edit_file', 'workspace', 'changed'],
+  ['read_file', 'workspace', 'unavailable'],
+  ['edit_file', 'skill', 'blocked'],
+  ['read_file', 'outside', 'blocked'],
+  ['edit_file', 'workspace', 'policy-deny'],
+  ['read_file', 'skill', 'no-bridge'],
+]) {
+  test(
+    `AGY ACP ${operation} ${location} approval and terminal outcome with ${decision}`,
+    { timeout: 25_000 },
+    async (t) => {
+      const f = await prepareWiring(t, ['gemini']);
+      const catId = owner.catId;
+      const model = 'fixture-model';
+      const acp = { command: 'agy', startupArgs: ['acp'], transport: 'stdio' };
+      if (decision === 'policy-deny') acp.permissionPolicy = 'deny';
+      const agyProfile = {
+        homeRoot: join(f.root, 'profiles'),
+        enabled: true,
+        carrier: 'acp',
+        model,
+        autoApprove: true,
+        trustedWorkspaces: [],
+      };
+      await writeFile(join(f.root, 'cat-template.json'), JSON.stringify({ breeds: [{ variants: [{ catId, acp }] }] }));
+      const file = join(location === 'workspace' ? f.workspace : f.root, 'sample.txt');
+      if (location === 'skill') {
+        const source = join(f.root, 'published-skill');
+        const mount = join(f.workspace, '.gemini', 'skills');
+        await mkdir(source);
+        await writeFile(join(source, 'SKILL.md'), 'fixture');
+        await mkdir(mount, { recursive: true });
+        await symlink(source, join(mount, 'receive-review'), process.platform === 'win32' ? 'junction' : 'dir');
+      } else await writeFile(file, 'before');
+      if (decision === 'parallel') await writeFile(`${file}.second`, 'second');
+      await f.register(catId, fake(operation, location === 'skill' ? 'skill' : file, decision === 'parallel'), {
+        clientId: 'google',
+        carrier: 'acp',
+        defaultModel: model,
+        accountRef: 'gemini',
+        configurationSource: 'managed_account',
+        agyProfile,
+      });
+      const binding = freezeExecutionAccountBinding({
+        catId,
+        catConfig: catRegistry.tryGet(catId).config,
+        model,
+        workspace: { workingDirectory: f.workspace, workingProjectRoot: f.root, usesDefaultWorkspace: false },
+      });
+      const cards = [];
+      const result = await Array.fromAsync(
+        f.service(catId).invoke('start', {
+          invocationId: owner.invocationId,
+          hostSessionId: 'acp-host-fixture',
+          workingDirectory: f.workspace,
+          executionAccountProjectRoot: f.root,
+          executionAccount: binding.executionAccount,
+          executionPreferences: binding.executionPreferences,
+          registeredAcpLaunch: binding.registeredAcpLaunch,
+          auditContext: owner,
+          runtimeInteractionPort: decision === 'no-bridge' ? undefined : approvalService(f, decision, cards),
+          beforeProviderLaunch: async (prepared) => assert.ok(prepared.nativeInstructions.length),
+          signal: t.signal,
+        }),
       );
-    }
-    const allowed = decision === 'allow_once';
-    assert.equal(
-      result.some((event) => event.content === 'checked'),
-      allowed,
-    );
-    assert.equal(result.at(-1).providerOutcome, allowed ? 'completed' : 'failed');
-    if (!allowed) {
-      assert.equal(result.at(-1).errorCode, 'native_permission_denied');
-      assert.match(result.find((event) => event.type === 'error')?.error, /未获批准/);
-    }
-  });
+      assertOutcome(result, cards, decision, f, operation, location, file);
+    },
+  );
 }
