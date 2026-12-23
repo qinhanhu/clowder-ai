@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
+import { createAgentLaunchHome } from '../../../dist/domains/plugin/declared/agent-adapter/launch/agent-launch-gatekeeper.js';
+import { parseNativeTurnOwner } from '../../../dist/domains/plugin/declared/agent-adapter/native-profile-lease/store.js';
 import { queryWindowsJobStopEvidence } from '../../../dist/utils/windows-job-queries.js';
 import { prepareWindowsProviderHost } from '../../../dist/utils/windows-provider-host.js';
 import { retiredProfileOwnerEvidence } from '../../helpers/retired-process-identity.js';
@@ -138,6 +140,58 @@ test('Native profile takeover waits for the dead owner process tree, then retire
     }
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('a crashed launcher leaves a recoverable profile lease while a live launcher stays fenced', async (t) => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'native-launch-owner-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, '.cat-cafe-native-runs');
+  mkdirSync(root, { mode: 0o700 });
+  const runHome = await createAgentLaunchHome(root);
+  const retired = await retiredProfileOwnerEvidence(t, join(home, 'isolated-data'));
+  const release = await acquireProfileTurn(home, 'first', { runHome });
+  t.after(release);
+  await assert.rejects(acquireProfileTurn(home, 'blocked'), /Another native turn/);
+  const db = new Database(join(home, '.cat-cafe-native-turn.sqlite'));
+  try {
+    const owner = JSON.parse(db.prepare('SELECT owner FROM native_profile_turn').get().owner);
+    db.prepare('UPDATE native_profile_turn SET owner = ?').run(JSON.stringify({ ...owner, ...retired }));
+  } finally {
+    db.close();
+  }
+  const next = await acquireProfileTurn(home, 'after-restart', { runHome: await createAgentLaunchHome(root) });
+  try {
+    await release();
+    await assert.rejects(acquireProfileTurn(home, 'duplicate'), /Another native turn/);
+  } finally {
+    await next();
+  }
+});
+
+test('lease recovery accepts only launch names directly inside the declared run directory', () => {
+  const home = tmpdir();
+  const layout = { runDirectory: '.cat-cafe-native-runs' };
+  const root = join(home, layout.runDirectory);
+  const parse = (runHome) =>
+    parseNativeTurnOwner(
+      JSON.stringify({ identity: { pid: 1, startedAt: 'test' }, dataRoot: home, runHome }),
+      home,
+      layout,
+    );
+  for (const name of ['run-legacy', 'agent-launch-vhuqKH', 'agent-launch-11451400-85ab-4840-81ab-0ee5a1401234']) {
+    const path = join(root, name);
+    assert.equal(parse(path).runHome, path);
+  }
+  for (const path of [
+    join(home, 'agent-launch-ABC123'),
+    join(root, 'nested', 'agent-launch-ABC123'),
+    join(root, 'agent-launch-'),
+    join(root, 'agent-launch-toolong'),
+    join(root, 'agent-launch-123_45'),
+    join(root, 'agent-launch-00000000-0000-0000-0000-000000000000'),
+    `${join(root, 'agent-launch-ABC123')}/`,
+  ])
+    assert.throws(() => parse(path), /invalid run directory/);
 });
 
 for (const redirected of [false, true]) {

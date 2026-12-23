@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, rmSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import Database from 'better-sqlite3';
 import {
   findOwnedUnixProcesses,
@@ -134,13 +134,20 @@ function isProfileTurnWindowsJob(job: unknown): job is ProfileTurnWindowsJob {
   );
 }
 
+// createAgentLaunchHome uses mkdtemp on Unix and randomUUID on Windows.
+// Older leases used run-<id>. None may address a sibling or a nested path.
+const runName =
+  /^(?:run-[A-Za-z0-9]+|agent-launch-(?:[A-Za-z0-9]{6}|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}))$/;
+
 export function parseNativeTurnOwner(raw: string, home: string, layout: NativeProfileLeaseLayout): ProfileTurnOwner {
   const owner = JSON.parse(raw) as ProfileTurnOwner;
   if (!owner.identity?.startedAt || !Number.isSafeInteger(owner.identity.pid) || !owner.dataRoot)
     throw new Error('Native profile lease has invalid ownership evidence');
   if (
-    owner.runHome &&
-    (dirname(owner.runHome) !== join(home, layout.runDirectory) || !/^run-[A-Za-z0-9]+$/.test(basename(owner.runHome)))
+    owner.runHome !== undefined &&
+    (typeof owner.runHome !== 'string' ||
+      !runName.test(basename(owner.runHome)) ||
+      owner.runHome !== join(home, layout.runDirectory, basename(owner.runHome)))
   )
     throw new Error('Native conversation lease has an invalid run directory');
   if (
