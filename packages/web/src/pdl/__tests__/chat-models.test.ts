@@ -297,7 +297,9 @@ describe('chat contract projections', () => {
         timestamp: 4,
       },
     ];
-    const exec = chatModels(data, fixtureUi()).chatStream.items[1].exec!;
+    const item = chatModels(data, fixtureUi()).chatStream.items[1];
+    expect(item.meta).toMatchObject({ toolCount: 2, successes: 1, errors: 1 });
+    const exec = item.exec!;
     expect(exec.live).toBe(true);
     expect(exec.groups.map((group) => group.key)).toEqual(['thinking', 'subagents', 'tools']);
     expect(exec.groups[0].items[0]).toMatchObject({ kind: 'thinking', detail: 'Actual thinking' });
@@ -495,7 +497,7 @@ describe('chat contract projections', () => {
     message.thinking = 'Public progress';
     expect(row()).toMatchObject({ meta: { open: true }, exec: { live: true } });
     message.toolEvents = [{ id: 'call', type: 'tool_use', toolName: 'Read', label: 'Read file', timestamp: 1 }];
-    expect(row().meta).toMatchObject({ open: true, toolCount: 1 });
+    expect(row().meta).toMatchObject({ open: true, toolCount: 1, successes: 0, errors: 0 });
     message.isStreaming = false;
     expect(row()).toMatchObject({ meta: { open: false, toolCount: 1 }, exec: { live: false } });
     ui.recordExpanded = true;

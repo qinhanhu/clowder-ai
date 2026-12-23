@@ -1,0 +1,392 @@
+Route structured AGY ACP commands through per-call approval and report interrupted tool turns.
+Apply after patches/agent-agy-0.2.0-alpha.13.local.6.patch on clowder-ai-plugins e7b08b60c5b902e145987f844654457f2bbd9334.
+Run node --test packages/agent-agy/test/*.test.mjs and npm run pack:h9-agents.
+Import only the agent-agy archive and receipt. Verify with agy-acp-approval.test.js and agy-acp-guidance.test.js.
+
+diff --git a/packages/agent-agy/assets/agy-native-effect-guard.mjs b/packages/agent-agy/assets/agy-native-effect-guard.mjs
+index aa9d1eec..d4001ec7 100644
+--- a/packages/agent-agy/assets/agy-native-effect-guard.mjs
++++ b/packages/agent-agy/assets/agy-native-effect-guard.mjs
+@@ -251,7 +251,9 @@ export function decideAgyNativeHookPayload(payload, options = {}) {
+     }
+     toolName = 'Bash';
+     toolInput = { command: commandText };
+-    if (pinDirectory) {
++    if (pinDirectory && !options.acpSession) {
++      // ACP only selects a permission option. Its cwd is fixed at session
++      // creation, so don't record a CLI-only rewrite as the executed command.
+       // CLI 1.4.10 ignores run_command.Cwd, but its documented hook argument
+       // overwrite executes CommandLine verbatim. Workflows still honor Cwd.
+       overwrite = commandOverwrite(name, args, commandText, cwd);
+diff --git a/packages/agent-agy/npm-shrinkwrap.json b/packages/agent-agy/npm-shrinkwrap.json
+index 71e7027f..67c10e9c 100644
+--- a/packages/agent-agy/npm-shrinkwrap.json
++++ b/packages/agent-agy/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13.local.6",
++  "version": "0.2.0-alpha.13.local.7",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-agy",
+-      "version": "0.2.0-alpha.13.local.6",
++      "version": "0.2.0-alpha.13.local.7",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-agy/package.json b/packages/agent-agy/package.json
+index db0e434b..ccdd13b8 100644
+--- a/packages/agent-agy/package.json
++++ b/packages/agent-agy/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13.local.6",
++  "version": "0.2.0-alpha.13.local.7",
+   "description": "Adapt native Antigravity CLI and ACP sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-agy/plugin.yaml b/packages/agent-agy/plugin.yaml
+index e28189cd..3c0d6d50 100644
+--- a/packages/agent-agy/plugin.yaml
++++ b/packages/agent-agy/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-agy
+-version: 0.2.0-alpha.13.local.6
++version: 0.2.0-alpha.13.local.7
+ contractVersion: 0.4.0-candidate.2
+ name: Antigravity
+ icon:
+diff --git a/packages/agent-agy/src/acp-permission.mjs b/packages/agent-agy/src/acp-permission.mjs
+new file mode 100644
+index 00000000..7d782558
+--- /dev/null
++++ b/packages/agent-agy/src/acp-permission.mjs
+@@ -0,0 +1,54 @@
++import { isDeepStrictEqual } from 'node:util';
++
++const targetKeys = ['Path', 'TargetFile', 'target_file', 'FilePath', 'file_path', 'AbsolutePath', 'absolute_path', 'path'];
++
++export async function authorizeAgyAcpTool(request, { input, preferences, id, mcpNames, getGuard }) {
++  const denied = { outcome: 'cancelled' };
++  const { options, toolCall: call } = request;
++  const allow = Array.isArray(options) && options.find((option) => option?.kind === 'allow_once')?.optionId;
++  const raw = call?.rawInput;
++  if (input.readOnly || typeof allow !== 'string' || !allow || options.filter((o) => o?.optionId === allow).length !== 1 ||
++      !raw || typeof raw !== 'object' || Array.isArray(raw)) return denied;
++  const selected = { outcome: 'selected', optionId: allow };
++  if (call._meta?.mcp) {
++    return call.name !== 'run_command' && mcpNames.includes(call._meta.mcp.server)
++      ? selected : denied;
++  }
++  // AGY uses the command itself as the title. Only structured run_command
++  // requests can reach the shell guard, never a title, summary or path alias.
++  const command = call.kind === 'execute' || call.name === 'run_command' || Object.hasOwn(raw, 'CommandLine');
++  let name;
++  let args;
++  if (command) {
++    if (!preferences.askCommand || !input.approvalBridgeFile ||
++        call.name !== 'run_command' || call.kind !== 'execute' || typeof call.toolCallId !== 'string' || !call.toolCallId ||
++        typeof raw.CommandLine !== 'string' || !raw.CommandLine.trim() || raw.CommandLine.includes('\0') ||
++        (call.args !== undefined && !isDeepStrictEqual(call.args, raw)) ||
++        ['Input', 'Script', 'ScriptPath', 'cwd', 'command'].some((key) => Object.hasOwn(raw, key)) ||
++        (raw.Cwd !== undefined && raw.Cwd !== input.workspace)) return denied;
++    name = 'run_command';
++    args = raw;
++  } else {
++    const file = call.name ?? call.title?.replace(/^Run /, '').replace(/\?$/, '');
++    if (!preferences.tools.includes(file)) return denied;
++    const paths = new Set(targetKeys.filter((key) => Object.hasOwn(raw, key)).map((key) => raw[key]));
++    const [target] = paths;
++    if (paths.size !== 1 || typeof target !== 'string' ||
++        !(await getGuard()).isPhysicalTargetWithinWorkspace(target, input.workspace, input.workspace)) return denied;
++    name = file === 'write_file' ? 'write_to_file' : file === 'edit_file' ? 'replace_file_content' : file;
++    args = { ...raw, TargetFile: target };
++  }
++
++  const guard = await getGuard();
++  const decision = await guard.decideAgyNativeHookPayload({
++    conversationId: id,
++    toolCall: { id: call.toolCallId, name, args },
++    workspacePaths: [input.workspace],
++  }, {
++    workspaceRoot: input.workspace, profileHome: input.profileHome, toolHome: input.hostHome,
++    readOnly: command ? input.readOnly : preferences.readOnly,
++    acpSession: true,
++    ...(command || preferences.askUser ? { requireApproval: true, approvalBridgeFile: input.approvalBridgeFile } : {}),
++  });
++  return decision.decision === 'allow' ? selected : denied;
++}
+diff --git a/packages/agent-agy/src/acp-stdio.mjs b/packages/agent-agy/src/acp-stdio.mjs
+index 0a025cb8..edd7bff5 100644
+--- a/packages/agent-agy/src/acp-stdio.mjs
++++ b/packages/agent-agy/src/acp-stdio.mjs
+@@ -66,7 +66,23 @@ export function createAgyStdioAcp(child) {
+       if (updates) throw new Error('Use steer during an active Antigravity turn');
+       const stream = new PassThrough({ objectMode: true });
+       updates = stream;
+-      authorizePermission = permission;
++      let denied = false;
++      let checking = 0;
++      authorizePermission = async (id, params) => {
++        checking++;
++        try {
++          const result = await permission(id, params);
++          if (updates !== stream || signal.aborted) return { outcome: 'cancelled' };
++          const option = params.options?.find((item) => item.optionId === result?.optionId);
++          if (result?.outcome !== 'selected' || !['allow_once', 'allow_always'].includes(option?.kind)) denied = true;
++          return result;
++        } catch {
++          denied = true;
++          return { outcome: 'cancelled' };
++        } finally {
++          checking--;
++        }
++      };
+       let pending = 0;
+       let firstResult;
+       const retire = () => {
+@@ -102,7 +118,7 @@ export function createAgyStdioAcp(child) {
+           if (id === undefined) firstResult = result;
+           else {
+             written();
+-            stream.write({ kind: 'input_completion', id, completed: result?.stopReason === 'end_turn' });
++            stream.write({ kind: 'input_completion', id, completed: result?.stopReason === 'end_turn' && !denied && !checking });
+           }
+         } catch (error) {
+           if (updates !== stream) return;
+@@ -116,7 +132,12 @@ export function createAgyStdioAcp(child) {
+         } finally {
+           if (--pending === 0 && updates === stream) {
+             retire();
+-            stream.end({ kind: 'terminal', stopReason: firstResult?.stopReason, finalResponse: true });
++            // AGY can cancel the cascade after a permission failure and still
++            // respond end_turn. The earlier progress text is not a final answer.
++            stream.end({
++              kind: 'terminal', stopReason: firstResult?.stopReason, finalResponse: true,
++              ...((denied || checking > 0) && { permissionDenied: true }),
++            });
+           }
+         }
+       };
+diff --git a/packages/agent-agy/src/acp-turn.mjs b/packages/agent-agy/src/acp-turn.mjs
+index 14f77216..bab21de1 100644
+--- a/packages/agent-agy/src/acp-turn.mjs
++++ b/packages/agent-agy/src/acp-turn.mjs
+@@ -3,6 +3,7 @@ import { projectAcpContextUsage } from '../../acp-runtime-utils/src/usage.mjs';
+
+ export async function* streamAgyAcpTurn(acp, input, nativeId, signal) {
+   let hasOutput = false;
++  let failedTool = false;
+   let messageUsage;
+   const tools = new Map();
+   try {
+@@ -17,11 +18,19 @@ export async function* streamAgyAcpTurn(acp, input, nativeId, signal) {
+       }
+       if (frame.kind === 'terminal') {
+         const cancelled = signal.aborted || frame.stopReason === 'cancelled';
+-        const completed =
+-          frame.finalResponse && frame.stopReason === 'end_turn' && hasOutput;
++        const denied = frame.permissionDenied === true;
++        const completed = frame.finalResponse && frame.stopReason === 'end_turn' && hasOutput && !denied && !failedTool;
++        const code = denied ? 'native_permission_denied' : failedTool ? 'native_tool_failed' : undefined;
++        if (!cancelled && code) {
++          yield {
++            type: 'error', code, disposition: 'terminal',
++            message: denied ? 'AGY 工具调用未获批准，本轮未完成。' : 'AGY 工具调用失败，未收到后续回复，本轮未完成。',
++          };
++        }
+         yield {
+           type: 'done',
+           outcome: cancelled ? 'cancelled' : completed ? 'completed' : 'failed',
++          ...(!cancelled && code ? { errorCode: code } : {}),
+           ...(!cancelled && messageUsage ? { messageUsage } : {}),
+         };
+         return;
+@@ -35,10 +44,16 @@ export async function* streamAgyAcpTurn(acp, input, nativeId, signal) {
+         const usage = projectAcpContextUsage(update);
+         if (usage.contextUsedTokens !== undefined && usage.contextWindowSize !== undefined) messageUsage = usage;
+       }
+-      yield* projectAcpTools(update, tools);
++      for (const event of projectAcpTools(update, tools)) {
++        if (event.type === 'tool_result' && event.status === 'error') failedTool = true;
++        yield event;
++      }
+       if (content?.type === 'text' && content.text) {
+         if (sessionUpdate === 'agent_message_chunk') {
+-          hasOutput = true;
++          if (content.text.trim()) {
++            hasOutput = true;
++            failedTool = false;
++          }
+           yield { type: 'output', text: content.text };
+         } else if (sessionUpdate === 'agent_thought_chunk') {
+           yield { type: 'thinking', text: content.text.slice(0, 65536) };
+diff --git a/packages/agent-agy/src/native-acp-helper.mjs b/packages/agent-agy/src/native-acp-helper.mjs
+index a1e047cf..1929ddac 100644
+--- a/packages/agent-agy/src/native-acp-helper.mjs
++++ b/packages/agent-agy/src/native-acp-helper.mjs
+@@ -5,13 +5,13 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
+ import { basename, extname, isAbsolute, join, normalize, resolve } from 'node:path';
+ import { readNdjson } from '../../acp-runtime-utils/src/ndjson.mjs';
+ import { createAgyStdioAcp } from './acp-stdio.mjs';
++import { authorizeAgyAcpTool } from './acp-permission.mjs';
+ import { materializeAgyNativeSkills } from './native-cli/agy-native-skills.ts';
+ import { preflightAgyNativeWorkspace } from './native-cli/agy-native-policy.ts';
+ import { acceptsAgyAcpResume, restoreAgyAcpSnapshot } from './native-acp-snapshot.mjs';
+
+ const nativeKey = /^[a-z0-9][a-z0-9_-]{0,199}$/i;
+ const fileTools = ['view_file', 'read_file', 'write_to_file', 'write_file', 'replace_file_content', 'edit_file'];
+-const targetKeys = ['Path', 'TargetFile', 'target_file', 'FilePath', 'file_path', 'AbsolutePath', 'absolute_path', 'path'];
+ const mimeTypes = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
+
+ function directory(path) {
+@@ -73,7 +73,11 @@ function config(input) {
+   if (!preflightAgyNativeWorkspace(input.workspace, {
+     hostAgentName: agentName, allowWorkspaceExecutableConfig: !readOnly && fields['agyProfile.allowWorkspaceExecutableConfig'] === true,
+   }).ok) throw new Error('Antigravity ACP workspace executable configuration is not admitted');
+-  return { readOnly, tools, askUser, agentName, saved: retainedSession(input, readOnly) };
++  // Per-command consent is independent of the saved file grant. Never widen
++  // enabledTools or change an existing session's file binding to ask a question.
++  const askCommand = !input.readOnly && !input.requiredTools?.length && Boolean(input.approvalBridgeFile) &&
++    input.acpRegistration.permissionPolicy !== 'deny';
++  return { readOnly, tools, askUser, askCommand, agentName, saved: retainedSession(input, readOnly) };
+ }
+
+ export function inspectAgyAcp(input) {
+@@ -242,36 +246,10 @@ export async function runAgyAcpHelper(input, writeRecord) {
+     const mcpNames = (input.acpMcpServers ?? []).map(({ name }) => name);
+     process.argv.push('--effect-runtime=' + input.effectGuard);
+     let effectGuard;
+-    const permission = async (_id, request) => {
+-      const denied = { outcome: 'cancelled' };
+-      const allow = request.options?.find(({ kind }) => kind === 'allow_once')?.optionId;
+-      const { toolCall: call } = request;
+-      if (!allow || !call?.rawInput) return denied;
+-      if (call._meta?.mcp) {
+-        return !input.readOnly && mcpNames.includes(call._meta.mcp.server)
+-          ? { outcome: 'selected', optionId: allow } : denied;
+-      }
+-      const name = call.title?.replace(/^Run /, '').replace(/\?$/, '');
+-      if (!preferences.tools.includes(name)) return denied;
+-      const guard = await (effectGuard ??= import(new URL('../assets/agy-native-effect-guard.mjs', import.meta.url).href));
+-      const paths = new Set(targetKeys.filter((key) => Object.hasOwn(call.rawInput, key)).map((key) => call.rawInput[key]));
+-      const [target] = paths;
+-      if (paths.size !== 1 || typeof target !== 'string' || !guard.isPhysicalTargetWithinWorkspace(target, input.workspace, input.workspace))
+-        return denied;
+-      const decision = await guard.decideAgyNativeHookPayload({
+-        conversationId: id,
+-        toolCall: {
+-          id: call.toolCallId,
+-          name: ['write_file', 'create_file'].includes(name) ? 'write_to_file' : name === 'edit_file' ? 'replace_file_content' : name,
+-          args: { ...call.rawInput, TargetFile: target },
+-        },
+-        workspacePaths: [input.workspace],
+-      }, {
+-        workspaceRoot: input.workspace, profileHome: input.profileHome, readOnly: preferences.readOnly,
+-        ...(preferences.askUser ? { requireApproval: true, approvalBridgeFile: input.approvalBridgeFile } : {}),
+-      });
+-      return decision.decision === 'allow' ? { outcome: 'selected', optionId: allow } : denied;
+-    };
++    const permission = (_id, request) => authorizeAgyAcpTool(request, {
++      input, preferences, id, mcpNames,
++      getGuard: () => effectGuard ??= import(new URL('../assets/agy-native-effect-guard.mjs', import.meta.url).href),
++    });
+     const providerFailed = observeSession(id);
+     const frames = acp.prompt({ prompt: packet.value.prompt, images, permission }, turn.signal);
+     void receiveGuidance(frozen, acp, turn, writeRecord).catch(() => turn.abort());
+diff --git a/packages/agent-agy/test/acp-permission.test.mjs b/packages/agent-agy/test/acp-permission.test.mjs
+new file mode 100644
+index 00000000..bfe5794a
+--- /dev/null
++++ b/packages/agent-agy/test/acp-permission.test.mjs
+@@ -0,0 +1,70 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { authorizeAgyAcpTool } from '../src/acp-permission.mjs';
++import { streamAgyAcpTurn } from '../src/acp-turn.mjs';
++
++const rawInput = { CommandLine: 'git status -sb' };
++const toolCall = {
++  toolCallId: 'cmd', name: 'run_command', kind: 'execute', title: 'git status -sb', rawInput, args: rawInput,
++};
++const options = [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }];
++const input = { workspace: '/repo', profileHome: '/private', approvalBridgeFile: 'bridge', readOnly: false };
++const preferences = { askCommand: true, readOnly: true, tools: [] };
++
++test('command consent uses the exact ACP command with the native guard and a one-shot bridge', async () => {
++  for (const decision of ['deny', 'allow']) {
++    let checked = 0;
++    const result = await authorizeAgyAcpTool({ toolCall, options }, {
++      id: 'session', input, preferences, mcpNames: [],
++      getGuard: () => ({
++        decideAgyNativeHookPayload(payload, policy) {
++          checked++;
++          assert.deepEqual(payload.toolCall, { name: 'run_command', id: 'cmd', args: rawInput });
++          assert.equal(policy.requireApproval, true);
++          assert.equal(policy.approvalBridgeFile, 'bridge');
++          assert.equal(policy.workspaceRoot, '/repo');
++          assert.equal(policy.acpSession, true);
++          return { decision };
++        },
++      }),
++    });
++    assert.equal(checked, 1);
++    assert.deepEqual(result, decision === 'allow' ? { outcome: 'selected', optionId: 'yes' } : { outcome: 'cancelled' });
++  }
++});
++
++test('read-only, mismatched command, missing or ambiguous one-time consent never reach execution', async () => {
++  const request = { toolCall, options };
++  const context = { input, preferences, mcpNames: ['server'], getGuard: () => assert.fail('unexpected guard call') };
++  for (const changed of [
++    { input: { ...input, readOnly: true } },
++    { input: { ...input, approvalBridgeFile: undefined } },
++    { preferences: { ...preferences, askCommand: false } },
++  ]) assert.equal((await authorizeAgyAcpTool(request, { ...context, ...changed })).outcome, 'cancelled');
++  for (const changed of [
++    { name: undefined, title: 'run_command' }, { name: 'other' }, { kind: 'edit' },
++    { _meta: { mcp: { server: 'server' } } }, { toolCallId: '' },
++    { args: { CommandLine: 'different' } }, { args: undefined, rawInput: { ...rawInput, Cwd: '/other' } },
++    { args: undefined, rawInput: { ...rawInput, Input: 'different' } },
++  ]) {
++    const call = { ...toolCall, ...changed };
++    assert.equal((await authorizeAgyAcpTool({ toolCall: call, options }, context)).outcome, 'cancelled');
++  }
++  for (const other of [[], [{ kind: 'allow_always', optionId: 'yes' }], [...options, { kind: 'reject_once', optionId: 'yes' }]])
++    assert.equal((await authorizeAgyAcpTool({ toolCall, options: other }, context)).outcome, 'cancelled');
++});
++
++test('a failed last tool needs a follow-up answer, approval denial outranks progress, stop still cancels', async () => {
++  const text = (value) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } });
++  const failure = { sessionUpdate: 'tool_call_update', toolCallId: 'cmd', status: 'failed' };
++  async function result(updates, terminal = {}) {
++    const frames = updates.map((update) => ({ kind: 'update', update: { sessionId: 's', update } }));
++    frames.push({ kind: 'terminal', stopReason: 'end_turn', finalResponse: true, ...terminal });
++    return Array.fromAsync(streamAgyAcpTurn({ prompt: () => frames }, {}, 's', new AbortController().signal));
++  }
++  const early = [text('checking'), failure, text(' ')];
++  assert.equal((await result(early)).at(-1).errorCode, 'native_tool_failed');
++  assert.equal((await result([...early, text('recovered')])).at(-1).outcome, 'completed');
++  assert.equal((await result([text('checking')], { permissionDenied: true })).at(-1).errorCode, 'native_permission_denied');
++  assert.equal((await result(early, { stopReason: 'cancelled' })).at(-1).outcome, 'cancelled');
++});
+diff --git a/packages/agent-agy/test/acp.test.mjs b/packages/agent-agy/test/acp.test.mjs
+index 086e4959..754d787d 100644
+--- a/packages/agent-agy/test/acp.test.mjs
++++ b/packages/agent-agy/test/acp.test.mjs
+@@ -174,7 +174,10 @@ test('saved ACP opens two distinct Host sessions with one native conversation',
+           { type: 'tool_result', callId: 'read', status: 'ok', output: 'fixtures' },
+         ] : []),
+         { type: 'output', text: prompt + ' acknowledged' },
+-        { type: 'done', outcome: 'completed' },
++        ...(permission === 'allow-once' ? [{ type: 'done', outcome: 'completed' }] : [
++          { type: 'error', code: 'native_permission_denied', disposition: 'terminal', message: 'AGY 工具调用未获批准，本轮未完成。' },
++          { type: 'done', outcome: 'failed', errorCode: 'native_permission_denied' },
++        ]),
+       ],
+     );
+     assert.deepEqual(await actions.release({ sessionId }, context), { ok: true });

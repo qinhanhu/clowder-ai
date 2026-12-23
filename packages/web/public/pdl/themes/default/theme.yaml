@@ -8094,7 +8094,7 @@ pdl:
                   - text:
                       t: chatMessage.process.sum
                       args:
-                        - "@meta.toolCount"
+                        - "@meta.successes"
                   - text:
                       t: chatMessage.process.text
                       args:

@@ -785,7 +785,8 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
         publicProgress,
         thinking: thinkingEnabled ? message.thinking : undefined,
       });
-      const toolCount = execution?.groups[2].items.filter((row) => row.kind === 'tool').length ?? 0;
+      const tools = execution?.groups[2].items.filter((row) => row.kind === 'tool') ?? [];
+      const toolCount = tools.length;
       const status = data.live?.[data.threadId]?.[message.catId ?? ''];
       const waitingForProgress =
         live &&
@@ -1068,7 +1069,8 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
                 kind: live ? 'typing' : 'cat',
                 toolCount,
                 totalTools: toolCount,
-                errors: execution?.groups[2].items.filter((row) => row.status === 'error').length ?? 0,
+                successes: tools.filter((row) => row.status === 'ok').length,
+                errors: tools.filter((row) => row.status === 'error').length,
                 subagents: execution?.groups[1].items.length ?? 0,
                 processCount: output?.processCount ?? 0,
                 ...(waitingForProgress && { waitingForProgress }),

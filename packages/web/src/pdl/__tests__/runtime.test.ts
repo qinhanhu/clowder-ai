@@ -1586,6 +1586,65 @@ describe('unmodified runtime and project chat bindings', () => {
       dom.window.close();
     }
   });
+  it('renders AGY command choices and never counts one failed tool as a success', async () => {
+    const { dom, w, errors } = await boot(undefined, (data) => {
+      const provider = { providerId: 'agy-native', method: 'session/request_permission', requestId: 'call-1' };
+      const interactionId = 'agy-pretool-1';
+      const blockId = `runtime-interaction:${interactionId}`;
+      const ref = { threadId: data.threadId, messageId: 'approval-1', blockId };
+      const record: RuntimeInteractionRecord = {
+        request: {
+          version: 1,
+          kind: 'approval',
+          interactionId,
+          owner: { userId: 'owner', threadId: data.threadId, catId: 'codex', invocationId: 'turn-1' },
+          provider,
+          createdAt: 1,
+          title: 'AGY 请求执行 run_command',
+          description: JSON.stringify({ args: { CommandLine: 'git status -sb' } }),
+          decisions: [
+            { id: 'allow_once', label: '允许本次执行', outcome: 'accept' },
+            { id: 'reject_once', label: '拒绝', outcome: 'decline' },
+            { id: 'cancel', label: '取消', outcome: 'cancel' },
+          ],
+        },
+        source: { kind: 'provider_request', provider },
+        returnBinding: { kind: 'provider_waiter' },
+        status: 'pending',
+        hostEpoch: 'epoch',
+        revision: 1,
+        cardRef: ref,
+        updatedAt: 1,
+      };
+      data.questions = { [interactionId]: { record, current: true, refresh: vi.fn() } };
+      const call = { executionRef: 'run-1', toolUseId: 'call-1', label: 'git status -sb' };
+      data.messages[1].toolEvents = [
+        { ...call, id: 'use', type: 'tool_use', timestamp: 1 },
+        { ...call, id: 'result', type: 'tool_result', timestamp: 2, status: 'error' },
+      ];
+      data.messages.push({
+        id: ref.messageId,
+        type: 'assistant',
+        catId: 'codex',
+        content: record.request.title,
+        timestamp: data.messages[1].timestamp + 1,
+        extra: { runtimeInteractionCard: { version: 1, interactionId, blockId, requestKind: 'approval' } },
+      });
+    });
+    try {
+      const card = w.document.querySelector('[data-mid="approval-1"]');
+      expect(card.textContent).toContain('git status -sb');
+      const buttons = Array.from(card.querySelectorAll('[data-act="runtimeRespond"]')) as HTMLElement[];
+      expect(buttons.map((button) => button.textContent?.trim()).sort()).toEqual(
+        ['允许本次执行', '拒绝', '取消'].sort(),
+      );
+      expect(w.document.querySelector('[data-mid="reply-1"]').textContent).toContain('成功 0 · 失败 1');
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('defers only streamed text and promotes a pending frame when the reply finishes', async () => {
     const { dom, w, data, errors } = await boot(undefined, (data) => {
       data.messages[1] = { ...data.messages[1], content: 'Starting reply', isStreaming: true };
