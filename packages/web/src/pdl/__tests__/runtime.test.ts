@@ -28,6 +28,7 @@ import { parseThemeManifest } from '../../../../api/src/domains/console-themes/p
 import { readZip } from '../../../../api/src/domains/console-themes/zip';
 import { digest as filmDigest, project as filmDocument } from '../../../../shared/src/__tests__/video-project.fixtures';
 import { screening as filmScreening } from '../../../../shared/src/__tests__/video-project-screening.fixtures';
+import { orderApprovalReplies } from '../approval-replies';
 import { chatModels, composerTrigger } from '../chat-models';
 import { detectNativeMembers } from '../member-actions';
 import { request } from '../owner-api';
@@ -1683,6 +1684,137 @@ describe('unmodified runtime and project chat bindings', () => {
         ['允许本次执行', '拒绝', '取消'].sort(),
       );
       expect(w.document.querySelector('[data-mid="reply-1"]').textContent).toContain('成功 0 · 失败 1');
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('renders AGY progress and failure once below the answered approval and Host receipt', async () => {
+    const interactionId = 'approval-agy';
+    const blockId = `runtime-interaction:${interactionId}`;
+    const invocationId = 'agy-turn';
+    const provider = { providerId: 'agy-native', method: 'session/request_permission', requestId: 'tool-1' };
+    const { dom, w, data, push, errors } = await boot(undefined, (data) => {
+      const { threadId } = data;
+      const reply = data.messages[1];
+      const createdAt = reply.timestamp + 1;
+      const record: RuntimeInteractionRecord = {
+        request: {
+          version: 1,
+          kind: 'approval',
+          interactionId,
+          owner: { userId: 'owner', threadId, catId: 'codex', invocationId },
+          provider,
+          createdAt,
+          title: 'AGY 请求执行 read_file',
+          decisions: [{ id: 'allow_once', label: '允许本次执行', outcome: 'accept' }],
+        },
+        source: { kind: 'provider_request', provider },
+        returnBinding: { kind: 'provider_waiter' },
+        status: 'pending',
+        hostEpoch: 'epoch',
+        revision: 1,
+        cardRef: { threadId, messageId: 'approval-1', blockId },
+        updatedAt: createdAt,
+      };
+      data.questions[interactionId] = { record, current: true, refresh: vi.fn() };
+      data.messages[1] = {
+        ...reply,
+        content: '等待审批',
+        origin: 'stream',
+        isStreaming: true,
+        extra: { stream: { invocationId: 'parent', turnInvocationId: invocationId } },
+        lifecycle: {
+          kind: 'response',
+          orderKey: 'reply-1',
+          invocationId,
+          targetId: 'codex',
+          inputEntryIds: [],
+          inputMessageIds: ['user-1'],
+          status: 'processing',
+          startedAt: reply.timestamp,
+        },
+      };
+      data.messages.push({
+        id: 'approval-1',
+        type: 'assistant',
+        catId: 'codex',
+        content: record.request.title,
+        timestamp: createdAt,
+        extra: { runtimeInteractionCard: { version: 1, interactionId, blockId, requestKind: 'approval' } },
+      });
+      data.messages = orderApprovalReplies(threadId, data.messages, data.questions);
+    });
+    try {
+      const rows = () =>
+        Array.from(w.document.querySelectorAll('[data-stream] > [data-mid]'), (el: HTMLElement) => el.dataset.mid);
+      expect(rows()).toEqual(['user-1', 'reply-1', 'approval-1']);
+      const [user, reply, card] = data.messages;
+      const record = data.questions[interactionId].record!;
+      const settledAt = card.timestamp + 1;
+      data.questions[interactionId].record = {
+        ...record,
+        status: 'answered',
+        updatedAt: settledAt,
+        revision: 2,
+        terminal: {
+          status: 'answered',
+          reasonCode: 'answered',
+          settledAt,
+          response: { kind: 'decision', decisionId: 'allow_once' },
+        },
+      };
+      const receipt: typeof reply = {
+        id: 'receipt-1',
+        type: 'connector',
+        from: { kind: 'system', service: 'approval-hub' },
+        content: '本次已批准',
+        timestamp: settledAt,
+        source: {
+          connector: 'approval-hub',
+          label: 'Host 审批结果回执',
+          icon: '📋',
+          meta: {
+            presentation: 'system_notice',
+            approvalDecisionReceipt: {
+              v: 1,
+              kind: 'approval_decision_receipt',
+              producerId: 'F306',
+              canonicalProposalId: interactionId,
+              resolution: 'accepted',
+              approvalCardRef: { threadId: data.threadId, messageId: card.id },
+              requesterCatId: 'codex',
+              decidedAt: settledAt,
+              decidedBy: 'owner',
+            },
+          },
+        },
+      };
+      const lifecycle = reply.lifecycle;
+      if (lifecycle?.kind !== 'response') throw new Error('missing response lifecycle');
+      for (const status of ['processing', 'failed'] as const) {
+        const progress = '继续检查工作区';
+        const content = status === 'processing' ? progress : 'AGY 工具调用未获批准，本轮未完成。';
+        const current = {
+          ...reply,
+          content,
+          isStreaming: status === 'processing',
+          extra: { stream: { ...reply.extra?.stream, cliStdout: progress } },
+          lifecycle: {
+            ...lifecycle,
+            status,
+            ...(status === 'failed' ? { reason: 'native_permission_denied', completedAt: settledAt + 1 } : {}),
+          },
+        };
+        data.messages = orderApprovalReplies(data.threadId, [user, current, card, receipt], data.questions);
+        push();
+        await w.__settled();
+        expect(rows()).toEqual(['user-1', 'approval-1', 'receipt-1', 'reply-1']);
+        expect(w.document.querySelector('[data-mid="receipt-1"]').textContent).toContain(receipt.content);
+        expect(w.document.querySelector('[data-mid="reply-1"]').textContent).toContain(content);
+        expect(w.document.querySelector('[data-mid="approval-1"] [data-act="runtimeRespond"]')).toBeNull();
+      }
       expect(errors).not.toHaveBeenCalled();
     } finally {
       dom.window.close();

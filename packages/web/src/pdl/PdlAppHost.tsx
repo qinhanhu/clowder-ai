@@ -112,6 +112,7 @@ import { invalidateSidebarProjection, refreshSidebarThreadSnapshot } from '@/uti
 import { invalidateThreadAttentionPreferences } from '@/utils/thread-attention-invalidation';
 import { composerInsertFromRecall, requestTrueRecall } from '@/utils/true-recall';
 import { getUserId } from '@/utils/userId';
+import { orderApprovalReplies, visibleReceiptBindings } from './approval-replies';
 import { type ChatData, composerTrigger, toggleExecutionRecord } from './chat-models';
 import { type CloudRecoveryBinding, type CloudRecoveryTarget, cloudRecoveryTargets } from './cloud-models';
 import { readThreadExportAddress } from './export-route';
@@ -483,7 +484,16 @@ function ChatBinding({
     socketConnected,
     need('chat.readonly') || need('chat.forwardingBlocked') || need('chat.updateRequired'),
   );
-  const { viewportMessages, clipped, loadEarlier } = useChatHistoryWindow(threadId, history, exportMids !== undefined);
+  const [questions, setQuestions] = useState<Record<string, QuestionBinding>>({});
+  const displayMessages = useMemo(
+    () => orderApprovalReplies(threadId, history.messages, questions),
+    [threadId, history.messages, questions],
+  );
+  const { viewportMessages, clipped, loadEarlier } = useChatHistoryWindow(
+    threadId,
+    { messages: displayMessages, loadEarlier: history.loadEarlier },
+    exportMids !== undefined,
+  );
   const surfaceMessages = useMemo(
     () =>
       exportMids === undefined
@@ -815,7 +825,6 @@ function ChatBinding({
   }, [pendingInsert, threadId, setInput, session]);
   if (!composingRef.current) leaving.hasCommittedText = !!ui.current.draft!['chat-input'].trim();
   leaving.current = !!(leaving.hasCommittedText || images.length || contexts.length || store.replyToMessage);
-  const [questions, setQuestions] = useState<Record<string, QuestionBinding>>({});
   const questionChanged = useCallback(
     (id: string, binding: QuestionBinding) =>
       setQuestions((previous) =>
@@ -904,6 +913,15 @@ function ChatBinding({
     () => [...new Set(messageCards(surfaceMessages, threadId, 'ask').map((card) => card.interactionId))],
     [surfaceMessages, threadId],
   );
+  // The visible receipt still needs the card's owner when no question row is mounted.
+  const receiptIds = useMemo(
+    () => (clipped ? visibleReceiptBindings(threadId, surfaceMessages, history.messages) : []),
+    [clipped, surfaceMessages, threadId, history.messages],
+  );
+  const requestedInteractions = new Set(need('chat.questions') ? questionIds : []);
+  if (need('chat.messages')) {
+    for (const id of receiptIds) requestedInteractions.add(id);
+  }
   useEffect(() => {
     if (exportMids === undefined || history.isLoadingHistory || catsLoading || !replyOutput.ready) return;
     const selection = selectMessagesForExport(history.messages, exportMids ?? []);
@@ -2752,11 +2770,9 @@ function ChatBinding({
             />
           ))
         : null}
-      {need('chat.questions')
-        ? questionIds.map((id) => (
-            <RuntimeRecordBinding key={id} id={id} generation={readGeneration} changed={questionChanged} />
-          ))
-        : null}
+      {[...requestedInteractions].map((id) => (
+        <RuntimeRecordBinding key={id} id={id} generation={readGeneration} changed={questionChanged} />
+      ))}
     </>
   );
 }
