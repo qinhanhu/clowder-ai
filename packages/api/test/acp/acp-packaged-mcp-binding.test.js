@@ -8,14 +8,60 @@ import { fileURLToPath } from 'node:url';
 import { isInstalledManagedMcpServer } from '@cat-cafe/mcp-server/dist/managed-mcp-config.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { materializeSessionMcpServers } from '../../dist/config/capabilities/agent-mcp/acp-mcp-materialization.js';
-import { resolveBuiltinCatCafeServer } from '../../dist/config/capabilities/agent-mcp/acp-mcp-resolver.js';
+import {
+  captureSessionMcpServers,
+  managedAcpMcpNames,
+  materializeSessionMcpServers,
+} from '../../dist/config/capabilities/agent-mcp/acp-mcp-materialization.js';
+import {
+  resolveBuiltinCatCafeServer,
+  resolveUserProjectMcpServers,
+} from '../../dist/config/capabilities/agent-mcp/acp-mcp-resolver.js';
 import {
   bindSessionCredentialFile,
   prepareSessionCredentialFile,
 } from '../../dist/config/capabilities/agent-mcp/mcp-session-credentials.js';
 import { captureNativeMemberMcp } from '../../dist/config/capabilities/agent-mcp/resolved-member-mcp.js';
 import { resolveProviderMcpConfig } from '../helpers/native-mcp-resolution.js';
+
+test('ACP approval authority follows only a unique installed builtin through stdio and shared HTTP', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'acp-builtin-proof-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const name = 'cat-cafe-collab';
+  const server = resolveBuiltinCatCafeServer(root, name);
+  const sources = captureSessionMcpServers([server]);
+  const credential = join(root, 'fixture.json');
+  writeFileSync(credential, JSON.stringify({ invocationId: 'turn', callbackToken: 'test-only' }));
+  const callback = {
+    CAT_CAFE_CREDENTIAL_FILE: credential,
+    CAT_CAFE_API_URL: 'http://127.0.0.1:3004',
+    CAT_CAFE_INVOCATION_ID: 'turn',
+  };
+  for (const transport of ['stdio', 'shared']) {
+    const issued = await materializeSessionMcpServers(sources, { ...callback, CAT_CAFE_MCP_TRANSPORT: transport });
+    assert.equal(issued[0].type ?? 'stdio', transport === 'shared' ? 'http' : 'stdio');
+    assert.ok(!('hostSource' in issued[0]));
+    assert.deepEqual(managedAcpMcpNames(sources, issued), [name]);
+    assert.deepEqual(managedAcpMcpNames(sources, []), []);
+    assert.deepEqual(managedAcpMcpNames(sources, [...issued, ...issued]), []);
+    assert.deepEqual(managedAcpMcpNames([...sources, ...issued], issued), []);
+    assert.deepEqual(managedAcpMcpNames(issued, issued), []);
+  }
+  // Project JSON cannot nominate itself, even by copying the installed descriptor verbatim.
+  writeFileSync(join(root, '.mcp.json'), JSON.stringify({ mcpServers: { [name]: { ...server, env: {} } } }));
+  const project = resolveUserProjectMcpServers(root, new Set());
+  assert.equal(project.length, 1);
+  const stdio = await materializeSessionMcpServers(sources, callback);
+  for (const impostor of [
+    project[0],
+    { ...server, hostSource: 'plugin' },
+    { ...server, command: join(root, 'node') },
+    { ...server, env: [{ name: 'CAT_CAFE_API_URL', value: 'fixture' }] },
+    { ...server, args: resolveBuiltinCatCafeServer(root, 'cat-cafe-memory').args },
+  ]) {
+    assert.deepEqual(managedAcpMcpNames([impostor], stdio), []);
+  }
+});
 
 test('packaged first-party entrypoints retain callback binding across two ACP sessions and a resume', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'packaged MCP separate copies '));
@@ -76,7 +122,14 @@ test('packaged first-party entrypoints retain callback binding across two ACP se
     false,
     'matching content and name do not grant callback authority',
   );
-  assert.deepEqual((await materializeSessionMcpServers([foreignCopy], callbackFor('A')))[0], foreignCopy);
+  const foreignLaunch = await materializeSessionMcpServers([foreignCopy], callbackFor('A'));
+  assert.deepEqual(foreignLaunch[0], {
+    name: foreignCopy.name,
+    command: foreignCopy.command,
+    args: foreignCopy.args,
+    env: [],
+  });
+  assert.deepEqual(managedAcpMcpNames([foreignCopy], foreignLaunch), []);
 
   const a = await prepareSessionCredentialFile('acp', callbackFor('A'));
   const b = await prepareSessionCredentialFile('acp', callbackFor('B'));

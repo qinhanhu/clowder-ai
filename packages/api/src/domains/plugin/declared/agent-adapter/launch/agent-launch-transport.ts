@@ -16,6 +16,7 @@ import { resolveByAccountRef } from '../../../../../config/account-resolver.js';
 import { resolveAcpBootstrap, verifyAcpBootstrap } from '../../../../../config/acp-bootstrap/acp-bootstrap-context.js';
 import {
   currentAcpMcpServers,
+  managedAcpMcpNames,
   materializeSessionMcpServers,
 } from '../../../../../config/capabilities/agent-mcp/acp-mcp-materialization.js';
 import { writeSessionCredentialFile } from '../../../../../config/capabilities/agent-mcp/mcp-session-credentials.js';
@@ -729,10 +730,9 @@ export function createAgentLaunchTransport({
               }));
               suppressedServers = plan.suppressed;
             }
-            const acpMcpServers =
-              acpMcpConfiguration && context.nativeMcp
-                ? await materializeSessionMcpServers(currentAcpMcpServers(context.nativeMcp) ?? [], fileBackedCallback)
-                : undefined;
+            const acpSources =
+              acpMcpConfiguration && context.nativeMcp ? (currentAcpMcpServers(context.nativeMcp) ?? []) : undefined;
+            const acpMcpServers = acpSources && (await materializeSessionMcpServers(acpSources, fileBackedCallback));
             let legacyHistoryDirectory: string | undefined;
             if (resumeBinding && context.nativeHistory) {
               const { authority, hostSessionId } = context.nativeHistory;
@@ -1035,6 +1035,13 @@ export function createAgentLaunchTransport({
               ...(hook && { compactionHook: hook, credentialFile }),
               ...(acpMcpConfiguration && {
                 acpMcpServers,
+                ...(approvalBridge &&
+                  effectGuard &&
+                  mode === 'normal' &&
+                  !scopedMember &&
+                  credentialFile && {
+                    acpManagedMcpNames: managedAcpMcpNames(acpSources ?? [], acpMcpServers ?? []),
+                  }),
                 ...(credentialFile && { credentialFile }),
                 systemPrompt: context.nativeSettings?.systemPrompt,
               }),

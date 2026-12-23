@@ -1,0 +1,234 @@
+Honor AGY full trust for guarded commands. Recognize native MCP execute envelopes,
+require per-call approval for external tools and use only Host-verified builtins in automatic mode.
+Apply after patches/agent-agy-0.2.0-alpha.13.local.8.patch on clowder-ai-plugins e7b08b60c5b902e145987f844654457f2bbd9334.
+Run node --test packages/agent-agy/test/*.test.mjs and npm run pack:h9-agents.
+Import only the agent-agy archive and receipt. Verify with agy-acp-approval.test.js and agy-acp-guidance.test.js.
+
+diff --git a/packages/agent-agy/assets/agy-native-effect-guard.mjs b/packages/agent-agy/assets/agy-native-effect-guard.mjs
+index 0bab1fbf..b7395f3d 100644
+--- a/packages/agent-agy/assets/agy-native-effect-guard.mjs
++++ b/packages/agent-agy/assets/agy-native-effect-guard.mjs
+@@ -210,10 +210,9 @@ export function decideAgyNativeHookPayload(payload, options = {}) {
+   const secretDenial = nativeSecretDenial({ tool_name: secretTool, tool_input: secretInput, cwd });
+   if (secretDenial) return deny(secretDenial);
+   if (options.readOnly && !READERS.has(name)) return deny('read-only invocation');
+-  // CLI reads are delegated to AGY. An ACP permission request, however,
+-  // requires an actual decision even for a read with no write effect.
+-  if (options.acpSession && options.requireApproval && READERS.has(name) &&
+-      ['read_file', 'view_file', 'list_dir', 'grep_search', 'find_by_name'].includes(name)) {
++  // The delegated CLI path does not collect ACP one-time receipts.
++  if (options.acpSession && options.requireApproval && (name === 'call_mcp_tool' ||
++      (READERS.has(name) && ['read_file', 'view_file', 'list_dir', 'grep_search', 'find_by_name'].includes(name)))) {
+     return requestAgyNativeApproval(payload, { decision: 'allow' }, cwd, options);
+   }
+
+diff --git a/packages/agent-agy/npm-shrinkwrap.json b/packages/agent-agy/npm-shrinkwrap.json
+index c043f4b9..d98e326d 100644
+--- a/packages/agent-agy/npm-shrinkwrap.json
++++ b/packages/agent-agy/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13.local.8",
++  "version": "0.2.0-alpha.13.local.9",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-agy",
+-      "version": "0.2.0-alpha.13.local.8",
++      "version": "0.2.0-alpha.13.local.9",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-agy/package.json b/packages/agent-agy/package.json
+index d9ce9f4e..84777e5f 100644
+--- a/packages/agent-agy/package.json
++++ b/packages/agent-agy/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13.local.8",
++  "version": "0.2.0-alpha.13.local.9",
+   "description": "Adapt native Antigravity CLI and ACP sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-agy/plugin.yaml b/packages/agent-agy/plugin.yaml
+index f23ea0c8..471d1cdf 100644
+--- a/packages/agent-agy/plugin.yaml
++++ b/packages/agent-agy/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-agy
+-version: 0.2.0-alpha.13.local.8
++version: 0.2.0-alpha.13.local.9
+ contractVersion: 0.4.0-candidate.2
+ name: Antigravity
+ icon:
+diff --git a/packages/agent-agy/src/acp-permission.mjs b/packages/agent-agy/src/acp-permission.mjs
+index 04487b4a..952d8426 100644
+--- a/packages/agent-agy/src/acp-permission.mjs
++++ b/packages/agent-agy/src/acp-permission.mjs
+@@ -1,5 +1,25 @@
+ import { isDeepStrictEqual } from 'node:util';
+ import { inspectAgyFileAction, isAgyFileAction } from './acp-file-scope.mjs';
++import { agyMcpToolName } from './agy-stream-json-fields.mjs';
++
++// Native AGY uses kind=execute for MCP and shell calls alike. Normalize only
++// the two structured MCP transports, never a title or a guessed tool prefix.
++function mcpEnvelope(call, raw) {
++  const meta = call._meta?.mcp;
++  if (call.name === 'call_mcp_tool') {
++    if (!['execute', 'other'].includes(call.kind) || !agyMcpToolName(call.name, raw) ||
++        !raw.Arguments || typeof raw.Arguments !== 'object' || Array.isArray(raw.Arguments) ||
++        Object.keys(raw).some(key => !['ServerName','ToolName','Arguments'].includes(key))) return;
++    if (meta !== undefined && (meta?.server !== raw.ServerName ||
++        [meta.tool, meta.toolName, meta.name].some(value => value !== undefined && value !== raw.ToolName))) return;
++    return raw;
++  }
++  if (!meta || call.kind !== 'other' || isAgyFileAction(call.name) || call.name === 'run_command' ||
++      ['CommandLine', 'Script', 'ScriptPath', 'ServerName', 'ToolName'].some(key => Object.hasOwn(raw, key))) return;
++  const wrapped = { ServerName: meta.server, ToolName: call.name, Arguments: raw };
++  if ([meta.tool, meta.toolName, meta.name].some(value => value !== undefined && value !== call.name)) return;
++  if (agyMcpToolName('call_mcp_tool', wrapped)) return wrapped;
++}
+
+ export async function authorizeAgyAcpTool(request, context) {
+   const { input, preferences, id, mcpNames, getGuard, mountedSkills } = context;
+@@ -19,22 +39,29 @@ export async function authorizeAgyAcpTool(request, context) {
+
+   const selected = { outcome: 'selected', optionId: allow };
+   const { name } = call;
+-  const command = name === 'run_command' || call.kind === 'execute' || Object.hasOwn(raw, 'CommandLine');
+-  if (call._meta?.mcp) {
+-    // Only an issued MCP server can use its own authorization. Local files and
+-    // commands must never inherit an MCP grant from an ambiguous frame.
+-    return !command && !isAgyFileAction(name) && mcpNames.includes(call._meta.mcp.server)
+-      ? selected : deny('policy');
+-  }
+-
++  // The profile trust switch is separate from standing file grants. An
++  // explicit confirmation preference (including a frozen one) takes priority.
++  const automatic = input.profileSettings?.['agyProfile.autoApprove'] === true &&
++    input.profileSettings.executionApproval !== 'ask_user' &&
++    input.executionPreferences?.workspaceWriteApproval !== 'ask_user' && !input.requiredTools?.length;
+   const canAsk = preferences.askOnce && !input.requiredTools?.length && Boolean(input.approvalBridgeFile);
+   let file;
++  let mcp;
+   let requireApproval = true;
+-  if (command) {
+-    if (!canAsk) return deny(input.approvalBridgeFile ? 'policy' : 'no_bridge');
++  if (name === 'call_mcp_tool' || call._meta?.mcp !== undefined) {
++    mcp = mcpEnvelope(call, raw);
++    if (!mcp) return deny('mcp_invalid');
++    if (input.requiredTools?.length || mcpNames.filter(n => n === mcp.ServerName).length !== 1) return deny('mcp_scope');
++    // Project MCPs can reuse a built-in name. Only a Host-verified source
++    // that also survived this ACP client's transport filter may run unattended.
++    requireApproval = !automatic || !input.acpManagedMcpNames?.includes(mcp.ServerName);
++    if (requireApproval && !canAsk) return deny(input.approvalBridgeFile ? 'policy' : 'no_bridge');
++  } else if (name === 'run_command' || call.kind === 'execute' || Object.hasOwn(raw, 'CommandLine')) {
++    requireApproval = !automatic;
++    if (requireApproval && !canAsk) return deny(input.approvalBridgeFile ? 'policy' : 'no_bridge');
+     if (name !== 'run_command' || call.kind !== 'execute' ||
+         typeof raw.CommandLine !== 'string' || !raw.CommandLine.trim() || raw.CommandLine.includes('\0') ||
+-        ['Input', 'Script', 'ScriptPath', 'cwd', 'command'].some(key => Object.hasOwn(raw, key)) ||
++        ['Input', 'Script', 'ScriptPath', 'cwd', 'command', 'ServerName', 'ToolName', 'Arguments'].some(key => Object.hasOwn(raw, key)) ||
+         (raw.Cwd !== undefined && raw.Cwd !== input.workspace)) return deny('invalid');
+   } else {
+     if (!isAgyFileAction(name)) return deny('unsupported');
+@@ -53,7 +80,7 @@ export async function authorizeAgyAcpTool(request, context) {
+   const guard = await getGuard();
+   const decision = await guard.decideAgyNativeHookPayload({
+     conversationId: id,
+-    toolCall: { id: call.toolCallId, name, args: file?.args ?? raw },
++    toolCall: { id: call.toolCallId, name: mcp ? 'call_mcp_tool' : name, args: mcp ?? file?.args ?? raw },
+     workspacePaths: [input.workspace],
+   }, {
+     workspaceRoot: input.workspace, profileHome: input.profileHome, toolHome: input.hostHome,
+diff --git a/packages/agent-agy/src/acp-turn.mjs b/packages/agent-agy/src/acp-turn.mjs
+index 75aae30c..8233cb36 100644
+--- a/packages/agent-agy/src/acp-turn.mjs
++++ b/packages/agent-agy/src/acp-turn.mjs
+@@ -2,6 +2,8 @@ import { projectAcpTools } from '../../acp-runtime-utils/src/tool-events.mjs';
+ import { projectAcpContextUsage } from '../../acp-runtime-utils/src/usage.mjs';
+
+ const permissionMessages = new Map([
++  ['mcp_invalid', 'AGY 的 MCP 工具请求信息不一致，未发起审批，本轮未完成。'],
++  ['mcp_scope', '本轮未授权该 MCP 服务，未发起审批，本轮未完成。'],
+   ['scope', 'AGY 文件路径或操作不在本次授权范围内，未发起审批，本轮未完成。'],
+   ['policy', '猫咖的执行策略拦截了这次 AGY 操作，未发起审批，本轮未完成。'],
+   ['invalid', 'AGY 请求的操作信息不一致，未发起审批，本轮未完成。'],
+diff --git a/packages/agent-agy/test/acp-mcp-consent.test.mjs b/packages/agent-agy/test/acp-mcp-consent.test.mjs
+new file mode 100644
+index 00000000..4e3ee9ca
+--- /dev/null
++++ b/packages/agent-agy/test/acp-mcp-consent.test.mjs
+@@ -0,0 +1,69 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { authorizeAgyAcpTool } from '../src/acp-permission.mjs';
++
++const options = [{kind: 'allow_once', optionId: 'once'}, {kind: 'reject_once', optionId: 'reject'}];
++const server = 'cat-cafe-collab';
++const raw = { ServerName: server, ToolName: 'cat_cafe_set_thread_metadata', Arguments: { title: 'fixture' } };
++const call = (args = raw, name = 'call_mcp_tool') =>
++  ({ name, kind: 'execute', args, rawInput: args, toolCallId: 'tool-id' });
++const command = call({CommandLine: 'git status -sb'}, 'run_command');
++const approved = {outcome:'selected', optionId:'once'};
++const denied = {outcome:'cancelled'};
++
++async function run(toolCall, overrides = {}, offered = [server], decision = 'allow') {
++  const checks = [];
++  const input = { profileSettings: {'agyProfile.autoApprove': true}, acpManagedMcpNames:[server],
++    workspace:'/repo', approvalBridgeFile:'fixture', ...overrides };
++  const result = await authorizeAgyAcpTool({toolCall, options}, {
++    id:'session', input, preferences:{ tools:[], askOnce:!!input.approvalBridgeFile },
++    mcpNames:offered, getGuard: () => ({
++      decideAgyNativeHookPayload(payload, policy) {
++        checks.push([payload.toolCall.name, Boolean(policy.requireApproval)]);
++        assert.equal(payload.toolCall.id, toolCall.toolCallId);
++        if (policy.requireApproval) policy.onApprovalState(decision==='allow'?'approved':'declined');
++        return {decision};
++      },
++    }),
++  });
++  return {result, checks};
++}
++
++test('native execute envelope is an issued MCP operation, not a shell command', async () => {
++  for(const value of [call(),{...call(),_meta:{mcp:{server}}},call({...raw,ToolName:'cat_cafe_list_threads',Arguments:{}})]) {
++    assert.deepEqual(await run(value), {result:approved, checks:[['call_mcp_tool', false]]});
++  }
++  assert.deepEqual((await run(call(),{},[])).result,denied);
++  assert.deepEqual((await run(call(),{},[server,server])).result,denied);
++});
++
++test('even same-name external MCP must receive independent one-shot consent', async () => {
++  const external = { acpManagedMcpNames:[] };
++  assert.deepEqual(await run(call(),external), {result:approved,checks:[['call_mcp_tool',true]]});
++  assert.deepEqual((await run(call(),external,[server],'deny')).result,denied);
++  assert.deepEqual((await run(call(),{...external, approvalBridgeFile:undefined})).result,denied);
++});
++
++test('full trust still runs the native guard and explicit review takes precedence', async () => {
++  assert.deepEqual(await run(command), {result:approved,checks:[['run_command',false]]});
++  assert.deepEqual((await run(command,{},[server],'deny')).result,denied);
++  for(const value of [call(),command]) {
++    for (const change of [{profileSettings:{'agyProfile.autoApprove':true,executionApproval:'ask_user'}},
++      {executionPreferences:{workspaceWriteApproval:'ask_user'}}, {profileSettings:{'agyProfile.autoApprove':false}}]) {
++      assert.deepEqual(await run(value,change),{result:approved,checks:[[value.name,true]]});
++    }
++    for (const change of [{readOnly:true},{acpRegistration:{permissionPolicy:'deny'}},{requiredTools:['read_file']}]) {
++      assert.deepEqual(await run(value,change),{result:denied,checks:[]});
++    }
++  }
++});
++
++test('mixed commands, tools, metadata and malformed or unissued MCP inputs fail closed', async () => {
++  for(const value of [
++    call({...raw,CommandLine:'echo no'}),call({...raw,Path:'/outside'}),call({...raw,Arguments:[]}),
++    call({...raw,ServerName:'unissued'}),call({...raw,ToolName:''}),call({...raw,ToolName:'../other'}),
++    {...call(),args:{}}, {...call(),kind:'edit'}, {...call(),_meta:{mcp:{server:'wrong'}}},
++    {...call(),_meta:{mcp:{server,toolName:'other'}}}, {...command,_meta:{mcp:{server}}},
++    call({...command.args, ServerName:server, ToolName:'other'},'run_command'),
++  ]) assert.deepEqual(await run(value),{result:denied,checks:[]});
++});

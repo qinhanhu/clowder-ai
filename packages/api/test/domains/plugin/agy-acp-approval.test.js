@@ -3,6 +3,7 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { catRegistry } from '@cat-cafe/shared';
+import { resolveBuiltinCatCafeServer } from '../../../dist/config/capabilities/agent-mcp/acp-mcp-resolver.js';
 import { freezeExecutionAccountBinding } from '../../../dist/domains/cats/services/agents/invocation/execution-account-binding.js';
 import { MessageRuntimeInteractionCardPublisher } from '../../../dist/domains/runtime-interaction/RuntimeInteractionCardPublisher.js';
 import { RuntimeInteractionService } from '../../../dist/domains/runtime-interaction/RuntimeInteractionService.js';
@@ -28,8 +29,9 @@ function fake(operation, target, parallel) {
     `const name = ${JSON.stringify(operation)};`,
     `const file = ${JSON.stringify(target)};`,
     'const Path = file === "skill" ? join(process.env.GEMINI_HOME, "config", "skills", "receive-review", "SKILL.md") : file;',
-    'const kind = name === "run_command" ? "execute" : name === "read_file" ? "read" : "edit";',
-    'const rawInput = kind === "execute" ? {CommandLine:"git status -sb", WaitMsBeforeAsync:1000, toolSummary:"Check working tree"} :',
+    'const kind = ["run_command","call_mcp_tool"].includes(name) ? "execute" : name === "read_file" ? "read" : "edit";',
+    'const rawInput = name === "call_mcp_tool" ? {ServerName:"cat-cafe-collab", ToolName:"cat_cafe_set_thread_metadata", Arguments:{title:"fixture"}} :',
+    '  kind === "execute" ? {CommandLine:"git status -sb", WaitMsBeforeAsync:1000, toolSummary:"Check working tree"} :',
     '  name === "edit_file" ? { Path, Replacement:"after", Target:"before" } : name === "write_file" ? {Path,Content:"after"} : {Path};',
     'const toolCall = {toolCallId:"tool-1",sessionUpdate:"tool_call",kind,status:"pending",name,title:rawInput.CommandLine ?? "File "+Path,args:rawInput,rawInput};',
     'const options = [{kind:"allow_once",optionId:"allow"},{kind:"reject_once",optionId:"deny"}];',
@@ -63,6 +65,26 @@ function fake(operation, target, parallel) {
     '  }',
     '}',
   ];
+}
+
+function mcpOptions(location, f) {
+  const name = 'cat-cafe-collab';
+  const server =
+    location === 'managed'
+      ? resolveBuiltinCatCafeServer(f.root, name)
+      : { name, command: process.execPath, args: ['fixture.js'], env: [] };
+  return {
+    frozenAcpMcpServers: location === 'unissued' ? [] : [server],
+    callbackEnv: {
+      CAT_CAFE_API_URL: f.origin,
+      CAT_CAFE_THREAD_ID: owner.threadId,
+      CAT_CAFE_CAT_ID: owner.catId,
+      CAT_CAFE_USER_ID: owner.userId,
+      CAT_CAFE_MCP_TRANSPORT: 'stdio',
+      CAT_CAFE_INVOCATION_ID: owner.invocationId,
+      CAT_CAFE_CALLBACK_TOKEN: 'synthetic-fixture',
+    },
+  };
 }
 
 function approvalService(f, decisionId, cards) {
@@ -136,7 +158,13 @@ function assertApprovalCard(cards, f, operation, location, file) {
   const { args } = JSON.parse(request.description);
   assert.ok(request.title.endsWith(operation));
   if (operation === 'run_command') assert.equal(args.CommandLine, command);
-  else if (location === 'skill') {
+  else if (operation === 'call_mcp_tool') {
+    assert.deepEqual(args, {
+      ServerName: 'cat-cafe-collab',
+      ToolName: 'cat_cafe_set_thread_metadata',
+      Arguments: { title: 'fixture' },
+    });
+  } else if (location === 'skill') {
     assert.ok(args.Path.endsWith(join('receive-review', 'SKILL.md')));
     assert.equal(args.resolvedPath, join(f.root, 'published-skill', 'SKILL.md'));
   } else assert.equal(args.Path, file);
@@ -149,8 +177,22 @@ function assertApprovalCard(cards, f, operation, location, file) {
 }
 
 function assertOutcome(result, cards, decision, f, operation, location, file) {
-  assert.equal(result.find((event) => event.type === 'text')?.content, 'checking');
+  assert.equal(
+    result.find((event) => event.type === 'text')?.content,
+    'checking',
+    result.find((e) => e.type === 'error')?.error,
+  );
   if (decision === 'parallel') return assertParallelDecisions(cards, result);
+  if (decision === 'auto') {
+    assert.equal(cards.length, 0);
+    assert.equal(
+      result.find((e) => e.type === 'tool_result')?.toolResultStatus,
+      'ok',
+      result.find((e) => e.type === 'error')?.error,
+    );
+    assert.equal(result.at(-1).providerOutcome, 'completed');
+    return;
+  }
   const blocked = ['no-bridge', 'policy-deny', 'blocked'].includes(decision);
   const error = result.find((event) => event.type === 'error')?.error;
   assert.equal(cards.length, blocked || decision === 'unavailable' ? 0 : 1, error);
@@ -169,6 +211,12 @@ function assertOutcome(result, cards, decision, f, operation, location, file) {
 }
 
 for (const [operation, location, decision] of [
+  ['run_command', 'workspace', 'auto'],
+  ['call_mcp_tool', 'managed', 'auto'],
+  ['call_mcp_tool', 'managed', 'allow_once'],
+  ['call_mcp_tool', 'external', 'allow_once'],
+  ['call_mcp_tool', 'external', 'reject_once'],
+  ['call_mcp_tool', 'unissued', 'blocked'],
   ...['allow_once', 'reject_once', 'cancel', 'no-bridge', 'policy-deny'].map((decision) => [
     'run_command',
     'workspace',
@@ -223,6 +271,8 @@ for (const [operation, location, decision] of [
         accountRef: 'gemini',
         configurationSource: 'managed_account',
         agyProfile,
+        ...((operation === 'run_command' || location === 'managed') &&
+          decision !== 'auto' && { executionApproval: 'ask_user' }),
       });
       const binding = freezeExecutionAccountBinding({
         catId,
@@ -240,6 +290,7 @@ for (const [operation, location, decision] of [
           executionAccount: binding.executionAccount,
           executionPreferences: binding.executionPreferences,
           registeredAcpLaunch: binding.registeredAcpLaunch,
+          ...(operation === 'call_mcp_tool' && mcpOptions(location, f)),
           auditContext: owner,
           runtimeInteractionPort: decision === 'no-bridge' ? undefined : approvalService(f, decision, cards),
           beforeProviderLaunch: async (prepared) => assert.ok(prepared.nativeInstructions.length),

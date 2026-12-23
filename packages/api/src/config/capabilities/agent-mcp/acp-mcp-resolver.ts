@@ -57,6 +57,7 @@ export function resolveBuiltinCatCafeServer(_projectRoot: string, name: string):
   const entry = builtinEntrypoint(name);
   if (!entry) return null;
   return {
+    hostSource: 'builtin',
     name,
     command: resolveCatCafeNodeCommand(),
     args: [resolveManagedMcpEntrypoint(entry)],

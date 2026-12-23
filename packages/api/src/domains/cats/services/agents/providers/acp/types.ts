@@ -219,7 +219,7 @@ export type AcpMcpServer = AcpMcpServerStdio | AcpMcpServerHttp | AcpMcpServerSs
 
 export interface AcpMcpServerStdio {
   /** Host provenance; removed by materialization before the native RPC. */
-  hostSource?: 'plugin';
+  hostSource?: 'plugin' | 'builtin';
   name: string;
   command: string;
   args: string[];

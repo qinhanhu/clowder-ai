@@ -1,6 +1,12 @@
 import type { AgentServiceOptions } from '../../../domains/cats/services/types.js';
 import { resolveEnvReferences } from '../../../utils/env-references.js';
-import { bindManagedMcpStdioConfig, materializeNativeMcpHttp } from '../managed-mcp-config.js';
+import {
+  bindManagedMcpStdioConfig,
+  isInstalledManagedMcpServer,
+  materializeNativeMcpHttp,
+  resolveManagedMcpEntrypoint,
+} from '../managed-mcp-config.js';
+import { CAT_CAFE_SPLIT_ENTRYPOINTS } from '../mcp-constants.js';
 import { bindPluginMcpEnvironment } from '../plugin-mcp-environment.js';
 /**
  * Per-invocation MCP server env materialization for ACP sessions.
@@ -11,6 +17,24 @@ import { bindPluginMcpEnvironment } from '../plugin-mcp-environment.js';
  */
 
 import type { AcpMcpServer } from '../../../domains/cats/services/agents/providers/acp/types.js';
+
+/** Only resolver-owned entries qualify. A project can repeat a name or copy an entire launch record.
+ * Check provenance before the shared HTTP rewrite strips it, and membership after materialization. */
+export function managedAcpMcpNames(
+  sources: readonly AcpMcpServer[],
+  issued: readonly AcpMcpServer[],
+): readonly string[] {
+  const names: string[] = [];
+  for (const server of sources) {
+    if (!('command' in server) || server.hostSource !== 'builtin' || server.env.length) continue;
+    const entry = CAT_CAFE_SPLIT_ENTRYPOINTS.get(server.name);
+    if (!entry || server.args[0] !== resolveManagedMcpEntrypoint(entry)) continue;
+    if (sources.filter((item) => item.name === server.name).length !== 1) continue;
+    if (issued.filter((item) => item.name === server.name).length !== 1) continue;
+    if (isInstalledManagedMcpServer({ command: server.command, args: server.args, env: {} })) names.push(server.name);
+  }
+  return names;
+}
 
 export function currentAcpMcpServers(
   options?: Pick<AgentServiceOptions, 'frozenAcpMcpServers' | 'frozenAcpMcpCurrentness'>,

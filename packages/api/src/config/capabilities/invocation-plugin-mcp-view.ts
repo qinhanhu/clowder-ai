@@ -52,7 +52,7 @@ export function recordInvocationPluginMcpIssue(serverName: string, reasonCode: P
 export function captureInvocationPluginMcpCurrentness(
   servers: readonly {
     name: string;
-    hostSource?: 'plugin';
+    hostSource?: 'plugin' | 'builtin';
     command?: string;
     args?: readonly string[];
     env?: readonly { name: string; value: string }[];
