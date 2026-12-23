@@ -19,6 +19,7 @@ import { observeSessionCache } from '../../session/cache/session-cache-warmth.js
 import { captureInvocationL0Input } from '../providers/l0-input-capture.js';
 import { agentServiceGeneration } from '../registry/AgentRegistry.js';
 import { ExecutionAdmissionConflict, StaleServiceSourceConflict } from '../registry/AgentServiceUnavailableError.js';
+import { changedAgyCarrier, managedAgyCarrier } from './agy-session-carrier.js';
 import { deepFreeze, type FrozenExecutionBinding, freezeExecutionAccountBinding } from './execution-account-binding.js';
 import { defaultWorkspaceNotice, freezeExecutionWorkspace, requiresAgyThreadWorkspace } from './execution-workspace.js';
 import {
@@ -2774,6 +2775,52 @@ async function* invokePreparedSingleCat(deps: InvocationDeps, params: Invocation
       return;
     }
 
+    // An explicit CLI ↔ ACP switch changes native stores even when the plugin and model stay the same.
+    // Rotate under conversation and runtime custody before building the prompt or touching the provider.
+    const agyCarrier = !isScopedMember && !isBgCarrier ? managedAgyCarrier(frozenExecutionBinding) : undefined;
+    let agyCarrierChanged = false;
+    if (
+      agyCarrier &&
+      deps.sessionChainStore &&
+      activeSessionRecordForResume &&
+      (await preflightRace(
+        changedAgyCarrier(activeSessionRecordForResume, agyCarrier, frozenExecutionBinding, signal),
+        'checkAgySessionCarrier',
+        signal,
+      ))
+    ) {
+      const prior = activeSessionRecordForResume;
+      if (!deps.sessionSealer || !hasContinuityBootstrap)
+        throw new Error('AGY carrier switch requires session history recovery before starting a new conversation.');
+      signal.throwIfAborted();
+      const seal = await deps.sessionSealer.requestSeal({ sessionId: prior.id, reason: 'agy_carrier_changed' });
+      if (!seal.accepted) throw new Error('native_resume_boundary_seal_rejected');
+      const finalized = await deps.sessionSealer.finalize({ sessionId: prior.id });
+      if (!finalized.sealed) throw new Error('native_resume_boundary_finalize_failed');
+      const next = await preflightRace(
+        getOrCreateManagedSessionRecord(deps.sessionChainStore, {
+          threadId,
+          catId,
+          userId,
+          compressionCount: invocationCapacitySnapshot?.capability.observesCompression === true ? 0 : null,
+        }),
+        'getOrCreateActiveAfterAgyCarrierChange',
+        signal,
+      );
+      if (next.id === prior.id || next.cliSessionId) throw new SessionRuntimeIdBindingConflictError();
+      sessionId = undefined;
+      activeSessionRecordForResume = next;
+      invocationPolicyRecordId = next.id;
+      invocationHasAuthoritativeUsage = false;
+      agyCarrierChanged = true;
+      if (params.rebuildPromptAfterSessionSeal && !params.contextPromptFactory)
+        prompt = await params.rebuildPromptAfterSessionSeal();
+      log.info(
+        { catId, threadId, invocationId, carrier: agyCarrier },
+        'Sealed incompatible AGY conversation before launch',
+      );
+    }
+
     // Policy becomes hook-visible only after this invocation owns session
     // custody. A queued invocation must not overwrite the still-running
     // invocation's snapshot before the mutex handoff.
@@ -3316,7 +3363,7 @@ async function* invokePreparedSingleCat(deps: InvocationDeps, params: Invocation
       };
     };
     let nativeAuthContinuation: NativeAuthContinuation | undefined;
-    let replayNativeReplacementHistory = false;
+    let replayNativeReplacementHistory = agyCarrierChanged;
     let pendingL0ResumeNotice: { previousSessionId: string; replacementRecordId: string } | undefined;
     const applyContextPromptFactory = async (): Promise<boolean> => {
       if (!params.contextPromptFactory) return false;
@@ -3348,6 +3395,7 @@ async function* invokePreparedSingleCat(deps: InvocationDeps, params: Invocation
           previous?.status === 'sealed' &&
           Boolean(previous.cliSessionId) &&
           (previous.sealReason === 'manual' ||
+            (agyCarrier !== undefined && previous.sealReason === 'agy_carrier_changed') ||
             (restoresRegisteredIdentityHistory && previous.sealReason === 'native_binding_changed'));
       }
       const projection = await params.contextPromptFactory({
@@ -4543,8 +4591,13 @@ async function* invokePreparedSingleCat(deps: InvocationDeps, params: Invocation
           }
         } else if (deps.sessionChainStore) {
           const freshBoundary =
-            !sessionId && !msg.ephemeralSession && frozenExecutionBinding.implementation && service.requestNativeFork
-              ? hostExecutionBoundary
+            !sessionId &&
+            !msg.ephemeralSession &&
+            frozenExecutionBinding.implementation &&
+            (service.requestNativeFork || agyCarrier)
+              ? agyCarrier && hostExecutionBoundary
+                ? { ...hostExecutionBoundary, carrier: agyCarrier }
+                : hostExecutionBoundary
               : undefined;
           try {
             const existing = await deps.sessionChainStore.getActive(catId, threadId, userId);
