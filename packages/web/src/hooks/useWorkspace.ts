@@ -120,6 +120,8 @@ export function useWorkspace({
   const [worktreesLoading, setWorktreesLoading] = useState(true);
   const [worktreesError, setWorktreesError] = useState<string | null>(null);
   const [tree, setTree] = useState<TreeNode[]>([]);
+  const [treeOwner, setTreeOwner] = useState<string | null>(null);
+  const treeRequest = useRef(0);
   const [file, setFile] = useState<FileData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -216,22 +218,22 @@ export function useWorkspace({
   const fetchTree = useCallback(
     async (subpath?: string) => {
       if (!worktreeId) return;
+      const sequence = ++treeRequest.current;
       setLoading(true);
       setError(null);
       try {
         const params = new URLSearchParams({ worktreeId, depth: '3' });
         if (subpath) params.set('path', subpath);
         const res = await apiFetch(`/api/workspace/tree?${params}`);
-        if (res.ok) {
-          const data = await res.json();
-          setTree(data.tree ?? []);
-        } else {
-          setError('Failed to load file tree');
-        }
+        if (!res.ok) throw new Error('Failed to load file tree');
+        const data = await res.json();
+        if (sequence !== treeRequest.current) return;
+        setTreeOwner(worktreeId);
+        setTree(data.tree ?? []);
       } catch {
-        setError('Failed to load file tree');
+        if (sequence === treeRequest.current) setError('Failed to load file tree');
       } finally {
-        setLoading(false);
+        if (sequence === treeRequest.current) setLoading(false);
       }
     },
     [worktreeId],
@@ -245,12 +247,14 @@ export function useWorkspace({
   const fetchSubtree = useCallback(
     async (dirPath: string) => {
       if (!worktreeId) return false;
+      const sequence = treeRequest.current;
       try {
         const params = new URLSearchParams({ worktreeId, path: dirPath, depth: '3' });
         const res = await apiFetch(`/api/workspace/tree?${params}`);
         if (!res.ok) return false;
         const data = await res.json();
         const subtreeChildren: TreeNode[] = data.tree ?? [];
+        if (sequence !== treeRequest.current) return false;
         // Merge subtree into existing tree
         setTree((prev) => mergeSubtree(prev, dirPath, subtreeChildren));
         return true;
@@ -312,6 +316,7 @@ export function useWorkspace({
     worktreesLoading: !worktreesReadyForProject || worktreesLoading,
     worktreesError: worktreesReadyForProject ? worktreesError : null,
     worktreeId,
+    treeOwner,
     tree,
     file,
     searchResults,

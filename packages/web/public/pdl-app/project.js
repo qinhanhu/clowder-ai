@@ -1782,8 +1782,86 @@ function bindProject() {
       return false;
     });
   };
-  A.fileOpen = function (d) {
-    return A.wsFile({ p: d.v || d.p, w: d.w });
+  let linkAttempt = 0;
+  async function revealDirectory(path, current) {
+    const deadline = Date.now() + 8000;
+    const workspace = () => projectData('workbench')?.workspace;
+    async function waitFor(ready) {
+      while (current() && Date.now() < deadline) {
+        if (ready()) return true;
+        await new Promise((done) => requestAnimationFrame(done));
+      }
+      return false;
+    }
+    if (!(await waitFor(() => workspace() && !workspace().rootsLoading))) return false;
+    const owner = workspace()
+      .worktrees.flatMap((w) => [w.root, w.resolvedRoot].filter(Boolean).map((root) => ({ id: w.id, root })))
+      .filter((w) => path === w.root || path.startsWith(w.root + '/'))
+      .sort((a, b) => b.root.length - a.root.length)[0];
+    if (!owner) return false;
+    if (workspace().worktreeId !== owner.id && !(await A.wsRootChoose({ id: owner.id }))) return false;
+    if (!current()) return false;
+    if (S.ws.q) await chatAction('fileSearch', { q: '' });
+    if (!current()) return false;
+    await A.wsTool({ k: 'files' });
+    const selected = () => current() && workspace()?.worktreeId === owner.id && S.panel === 'files';
+    if (
+      !(await waitFor(
+        () => selected() && !workspace().loading && (workspace().treeOwner === owner.id || workspace().error),
+      ))
+    )
+      return false;
+    if (workspace().error) return false;
+    let parent = '';
+    const ancestors = [];
+    for (const segment of path.slice(owner.root.length).split('/').filter(Boolean)) {
+      const child = parent + segment + '/';
+      const tree = workbenchModels().files.tree;
+      if (!selected() || !tree[parent]?.some((entry) => entry.dir && entry.path === child)) return false;
+      if (!Object.hasOwn(tree, child)) {
+        const result = await chatAction('fileChildren', { p: child });
+        if (!result?.loaded || !(await waitFor(() => selected() && Object.hasOwn(workbenchModels().files.tree, child))))
+          return false;
+      }
+      ancestors.push(child);
+      parent = child;
+    }
+    if (!selected()) return false;
+    const open = (S.folds[FOLD_TREE + 'wcFiles'] ||= {});
+    for (const dir of ancestors) open[dir] = true;
+    S.ws.dir = parent;
+    render(true);
+    if (!parent) {
+      document.querySelector('aside.panel .lr-tree')?.scrollIntoView({ block: 'start' });
+      return true;
+    }
+    const row = [...document.querySelectorAll('aside.panel [data-l="wcFiles"]')].find((el) => el.dataset.p === parent);
+    if (!row) return false;
+    row.scrollIntoView({ block: 'center' });
+    row.focus({ preventScroll: true });
+    row.animate?.([{ backgroundColor: 'rgba(128,160,255,.4)' }, { backgroundColor: 'transparent' }], 1600);
+    return true;
+  }
+  A.fileOpen = async function (d) {
+    const p = d.v || d.p;
+    const attempt = ++linkAttempt;
+    const thread = S.thread;
+    const current = () => attempt === linkAttempt && thread === S.thread;
+    const root = projectData('workbench')?.workspace.worktrees.find((w) => w.id === (d.w || S.ws.wt))?.root;
+    const relative = root && !p.startsWith('~/') && !p.split('/').includes('..');
+    const path = p.startsWith('/') ? p : relative ? root + '/' + p.replace(/^\.\//, '') : null;
+    if (path) {
+      const result = await chatAction('fileDirectoryLink', { p: path });
+      if (!current()) return false;
+      if (result?.directory) {
+        if (await revealDirectory(path, current)) return true;
+        if (!current()) return false;
+        const opened = await chatAction('fileDirectoryLink', { p: path, finder: 'true' });
+        if (!opened?.directory) toast(tc('workbench.file.unreadable'));
+        return !!opened?.directory;
+      }
+    }
+    return A.wsFile({ p, w: d.w });
   };
   REGION_TABS.panel.afterSwitch = function (key) {
     if (!panelScoped(key)) S.lastPanel = key;

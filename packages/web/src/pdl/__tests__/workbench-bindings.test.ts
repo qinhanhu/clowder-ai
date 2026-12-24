@@ -112,6 +112,7 @@ beforeEach(() => {
         changedFiles: [{ path: 'note.md', status: 'M' }],
         diff: 'diff --git a/note.md b/note.md\n--- a/note.md\n+++ b/note.md\n@@ -1 +1 @@\n-old\n+new\n',
       });
+    if (url.pathname === '/api/workspace/directory-link') return response({ directory: true });
     if (url.pathname === '/api/workspace/resolve-file-source')
       return response({
         kind: 'connection-required',
@@ -515,6 +516,19 @@ it('keeps the requested workspace alias or durable ID in the returned file model
       '/api/workspace/file?' + new URLSearchParams({ worktreeId, path: file.path }),
     );
   }
+});
+
+it('only requests Finder for an explicit directory fallback', async () => {
+  const hook = await ready();
+  const path = '/project/.local-dev/worktrees/repo';
+  await act(async () => {
+    await hook.result.current.action('fileDirectoryLink', { p: path });
+    await hook.result.current.action('fileDirectoryLink', { p: path, finder: 'true' });
+  });
+  expect(writes).toEqual([
+    { path: '/api/workspace/directory-link', body: { path, finder: false } },
+    { path: '/api/workspace/directory-link', body: { path, finder: true } },
+  ]);
 });
 
 it('reports the exact directory from an unconnected link and keeps the authorized preview open', async () => {

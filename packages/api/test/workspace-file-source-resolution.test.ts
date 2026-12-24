@@ -6,7 +6,41 @@ import { test } from 'node:test';
 import Fastify from 'fastify';
 import { EventAuditLog } from '../src/domains/cats/services/orchestration/EventAuditLog.js';
 import { workspaceRoutes } from '../src/routes/workspace.js';
+import { registerDirectoryLinkRoute } from '../src/routes/workspace-directory-link.js';
 import { asLocalOwner } from './helpers/workspace-owner.js';
+
+test('directory links probe without side effects and Finder revalidates local directory requests', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'directory-link-')));
+  const app = Fastify();
+  t.after(async () => {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const opened: string[] = [];
+  registerDirectoryLinkRoute(
+    app,
+    (request) => (request.headers.user ? 'owner' : null),
+    async (path) => {
+      opened.push(path);
+    },
+  );
+  const request = (path: string, finder = true, headers: Record<string, string> = { user: 'owner' }) =>
+    app.inject({ method: 'POST', url: '/api/workspace/directory-link', headers, payload: { path, finder } });
+  const file = join(root, 'note.md');
+  await writeFile(file, 'hello');
+  await symlink(root, join(root, 'alias'));
+  assert.deepEqual((await request(root, false)).json(), { directory: true });
+  assert.deepEqual((await request(file, false)).json(), { directory: false });
+  assert.equal((await request(root, true, {})).statusCode, 401);
+  assert.equal((await request(root, true, { user: 'owner', origin: 'https://example.org' })).statusCode, 403);
+  assert.equal((await request(root, true, { user: 'owner', forwarded: 'for=example' })).statusCode, 403);
+  assert.equal((await request('relative')).statusCode, 400);
+  for (const path of [file, join(root, 'missing'), join(root, 'alias')])
+    assert.equal((await request(path)).statusCode, 403);
+  assert.deepEqual(opened, []);
+  assert.equal((await request(root)).statusCode, 200);
+  assert.deepEqual(opened, [root]);
+});
 
 test('file source resolution uses the exact registered absolute path for code and Office without content mutation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'f309-file-source-'));
