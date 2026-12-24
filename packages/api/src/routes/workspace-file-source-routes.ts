@@ -25,6 +25,7 @@ import {
   WorkspaceLocationInventoryUnavailable,
 } from '../domains/workspace/workspace-selected-file.js';
 import { workspaceDirectHuman } from './workspace-direct-human.js';
+import { registerDirectoryLinkRoute } from './workspace-directory-link.js';
 
 /** Navigation only: the destination's file/Office/content owner still authorizes every operation. */
 export function registerWorkspaceFileSourceRoutes(
@@ -32,6 +33,7 @@ export function registerWorkspaceFileSourceRoutes(
   resolveUserId: (request: FastifyRequest) => string | null,
 ): void {
   const user = (request: FastifyRequest) => workspaceDirectHuman(request, resolveUserId);
+  registerDirectoryLinkRoute(app, user);
   app.get('/api/workspace/file-locations', async (request, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const ownerUserId = user(request);

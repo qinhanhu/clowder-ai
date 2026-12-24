@@ -52,6 +52,7 @@ function mdLinkDestination(s, start) {
 function mdHrefTarget(url) {
   const target = mdLinkTarget(mdUnesc(url));
   if (target?.k !== 'file') return target;
+  if (url.startsWith('file:///')) target.v = target.v.slice(2);
   // Only Markdown hrefs are URL-encoded. Other locators are already native paths.
   try { target.v = decodeURIComponent(target.v); } catch { /* Keep a literal percent sign. */ }
   if (/^\/?[a-z]:[/\\]/i.test(target.v)) target.v = '/' + target.v.replace(/^\//, '').replace(/\\/g, '/');

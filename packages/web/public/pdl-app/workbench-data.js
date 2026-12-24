@@ -279,6 +279,8 @@ function workbenchModels() {
       return {
         load: workspace.error || fileSearch.error ? 'error' : workspace.loading || fileSearch.loading ? 'loading' : '',
         rootsError: workspace.rootsError,
+        rootsLoading: workspace.rootsLoading,
+        treeOwner: workspace.treeOwner,
         rootLabel: wt
           ? wt.root
               .replace(/[\\/]+$/, '')

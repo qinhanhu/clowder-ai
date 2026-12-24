@@ -19,6 +19,7 @@ async function bootConsole(
     configure?: (data: ReturnType<typeof fixtureData>, sidebar: ReturnType<typeof fixtureSidebar>) => void;
     decisions?: (query?: Record<string, unknown>) => unknown[];
     fileChildren?: () => Promise<boolean | void>;
+    directory?: boolean;
     resolveFilePath?: () => { code: string; root?: string };
   } = {},
 ) {
@@ -132,6 +133,7 @@ async function bootConsole(
       if (name === 'homeTitle') ui.homeTitle = args.v ?? '';
       if (name === 'homePin') ui.homePin = args.pinned === 'true';
       if (name === 'fileOpenPath') return options.resolveFilePath?.() ?? {};
+      if (name === 'fileDirectoryLink') return { directory: options.directory };
       if (name === 'fileChildren') return { loaded: (await options.fileChildren?.()) ?? true };
       return {};
     }),
@@ -163,6 +165,41 @@ it('keeps the current recipient readable only on the new conversation homepage',
     dom.window.close();
   }
 });
+
+it('reveals local Markdown directories in the tree and falls back to Finder only for missing rows', async () => {
+  const { dom, w, evalIn, actions } = await bootConsole({ directory: true });
+  try {
+    const bench = fixtureWorkbenchSource();
+    const child = { name: 'a b', type: 'directory', path: 'src/a b', children: [] };
+    const tree = [{ name: 'src', type: 'directory', path: 'src', children: [child] }];
+    const workspace = {
+      ...bench.workspace,
+      worktreeId: 'wt',
+      treeOwner: 'wt',
+      worktrees: [{ id: 'wt', root: '/project' }],
+      tree,
+    };
+    w.clowderChat.pushProject({ workbench: { ...bench, workspace } });
+    await w.__settled();
+    const click = (url: string) => evalIn(`A.fileOpen(mdHrefTarget(${JSON.stringify(url)}))`);
+    const finder = () => actions.filter(({ args }) => args.finder === 'true');
+    expect(await click('file:///project/src/a%20b')).toBe(true);
+    expect(evalIn('S.ws.dir')).toBe('src/a b/');
+    expect(w.document.querySelector('[data-p="src/a b/"]')?.closest('.lr-node')?.dataset.open).toBe('true');
+    expect(await click('file:///project')).toBe(true);
+    expect(evalIn('S.ws.dir')).toBe('');
+    expect(await click('./src')).toBe(true);
+    expect(evalIn('S.ws.dir')).toBe('src/');
+    expect(finder()).toHaveLength(0);
+    await click('file:///project/.local-dev/worktrees/repo');
+    await click('file:///outside');
+    expect(finder().map(({ args }) => args.p)).toEqual(['/project/.local-dev/worktrees/repo', '/outside']);
+    expect(actions.some(({ name }) => name === 'fileOpenPath' || name === 'fileOpen')).toBe(false);
+  } finally {
+    await w.__settled();
+    dom.window.close();
+  }
+}, 20000);
 
 describe('#2067 follow-up fixes in the default theme', () => {
   for (const themeId of ['default'] as const) {

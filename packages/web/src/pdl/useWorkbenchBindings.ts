@@ -611,6 +611,11 @@ export function useWorkbenchBindings(
         setFileTarget({ worktreeId, path });
         return true;
       }
+      case 'fileDirectoryLink':
+        return write<{ directory: boolean }>('/api/workspace/directory-link', {
+          path: args.p,
+          finder: args.finder === 'true',
+        });
       case 'fileOpenPath': {
         // A full path outside the registered workspaces: the host resolves its folder as a file location and the file
         // opens there without changing the conversation's workspace. A folder that must be connected first is reported.
@@ -822,6 +827,8 @@ export function useWorkbenchBindings(
         worktrees: workspace.worktrees,
         projectRoots: workspace.projectRoots,
         rootsError: workspace.worktreesError,
+        rootsLoading: workspace.worktreesLoading,
+        treeOwner: workspace.treeOwner,
         tree: workspace.tree,
         loading: workspace.loading,
         error: workspace.error,
@@ -851,6 +858,8 @@ export function useWorkbenchBindings(
       workspace.worktrees,
       workspace.projectRoots,
       workspace.worktreesError,
+      workspace.worktreesLoading,
+      workspace.treeOwner,
       workspace.tree,
       workspace.loading,
       workspace.error,
