@@ -1,0 +1,494 @@
+Restore incremental public response text and tool progress for planned Antigravity CLI turns.
+Includes the stable Skills and Rules paths from 0.2.0-alpha.13.local.1.
+
+Base https://github.com/zts212653/clowder-ai-plugins at e7b08b60c5b902e145987f844654457f2bbd9334
+Apply this cumulative patch alone with git apply from that checkout.
+Run node --test packages/agent-agy/test/*.test.mjs and npm run pack:h9-agents.
+Import only the agent-agy archive and its entry in bundled-agent-archive-inputs.json.
+The Host test agy-native-accounting-and-outcomes.test.js gates CLI completion on live delivery.
+
+diff --git a/packages/agent-agy/npm-shrinkwrap.json b/packages/agent-agy/npm-shrinkwrap.json
+index 5f9d947..394c052 100644
+--- a/packages/agent-agy/npm-shrinkwrap.json
++++ b/packages/agent-agy/npm-shrinkwrap.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13",
++  "version": "0.2.0-alpha.13.local.2",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "@clowder-ai/agent-agy",
+-      "version": "0.2.0-alpha.13",
++      "version": "0.2.0-alpha.13.local.2",
+       "license": "MIT"
+     }
+   }
+diff --git a/packages/agent-agy/package.json b/packages/agent-agy/package.json
+index 0d2d927..fac269b 100644
+--- a/packages/agent-agy/package.json
++++ b/packages/agent-agy/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@clowder-ai/agent-agy",
+-  "version": "0.2.0-alpha.13",
++  "version": "0.2.0-alpha.13.local.2",
+   "description": "Adapt native Antigravity CLI and ACP sessions.",
+   "type": "module",
+   "license": "MIT",
+diff --git a/packages/agent-agy/plugin.yaml b/packages/agent-agy/plugin.yaml
+index 0f6203e..973341a 100644
+--- a/packages/agent-agy/plugin.yaml
++++ b/packages/agent-agy/plugin.yaml
+@@ -1,5 +1,5 @@
+ pluginId: official.agent-agy
+-version: 0.2.0-alpha.13
++version: 0.2.0-alpha.13.local.2
+ contractVersion: 0.4.0-candidate.2
+ name: Antigravity
+ icon:
+diff --git a/packages/agent-agy/src/adapter.mjs b/packages/agent-agy/src/adapter.mjs
+index 34a87d7..76af40e 100644
+--- a/packages/agent-agy/src/adapter.mjs
++++ b/packages/agent-agy/src/adapter.mjs
+@@ -6,9 +6,9 @@ import { streamAgyAcpTurn } from './acp-turn.mjs';
+ import {
+   encodeAgyStreamJsonUserMessage,
+   parseAgyStreamJsonLine,
+-  summarizeAgyStreamJsonTurn,
++  createAgyStreamJsonTurn,
+ } from './agy-stream-json-parser.mjs';
+-import { agyMcpToolName } from './agy-stream-json-fields.mjs';
++import { AgyNativeProgress } from './native-progress.mjs';
+ import { inspectAgyNativeProcess, readAgyNativeRecord, runAgyNativeProcess } from './native-process.mjs';
+ import { parseAgyCliUsageWindows } from './quota.mjs';
+
+@@ -320,6 +320,8 @@ function create() {
+             if (session.nativeSessionId)
+               args.push('--conversation', session.nativeSessionId);
+             const events = [];
++            const accumulator = createAgyStreamJsonTurn();
++            const progress = new AgyNativeProgress();
+             const checkpoints = new Set();
+             let initConversationId;
+             let hasTerminalResult = false;
+@@ -342,7 +344,7 @@ function create() {
+                 }, signal);
+               for await (const frame of stream) {
+                 if (frame.kind === 'exit') {
+-                  const turn = summarizeAgyStreamJsonTurn(events, (error) =>
++                  const turn = accumulator.summarize((error) =>
+                     deniedTerminalPatterns.some((pattern) => pattern.test(error)),
+                   );
+                   const terminal = events.at(-1);
+@@ -358,26 +360,10 @@ function create() {
+                   const success = cleanExit && (turn.outcome === 'ok' || unconfirmed);
+                   const denialExplanation = cleanExit && turn.outcome === 'denied' && associatedResponse && turn.finalText.trim();
+                   if (!signal.aborted) {
+-                    for (const call of turn.toolCalls) {
+-                      const callId = 'agy-step-' + call.stepIndex;
+-                      const mcpName = agyMcpToolName(call.toolName, call.parameters);
+-                      const args = call.parameters.Arguments;
+-                      const toolInput = mcpName && args && typeof args === 'object' && !Array.isArray(args)
+-                        ? args
+-                        : call.parameters;
+-                      yield { type: 'tool_call', callId, name: mcpName ?? call.toolName.slice(0, 512), input: toolInput };
+-                      const status = call.errorMessage || call.state === 'ERROR' ? 'error' : call.state === 'DONE' ? 'ok' : 'unknown';
+-                      const output = [call.output, call.errorMessage && !call.output?.includes(call.errorMessage) ? call.errorMessage : '']
+-                        .filter(Boolean)
+-                        .join('\n\n');
+-                      yield {
+-                        type: 'tool_result', callId, status,
+-                        ...(output ? { output: output.slice(0, 8192) } : {}),
+-                      };
+-                    }
++                    for (const call of turn.toolCalls) yield* progress.tool(call, true);
+                     if (success || denialExplanation) {
+                       if (unconfirmed) yield { type: 'status', detail: 'AGY 部分步骤身份未确认，已保留完整回复。' };
+-                      yield { type: 'output', text: turn.finalText };
++                      yield* progress.finalText(turn.finalText);
+                     }
+                   }
+                   // The result frame reports cumulative session usage. Only steps account for this turn.
+@@ -464,7 +450,15 @@ function create() {
+                     },
+                   };
+                 }
++                const step = accumulator.observe(event);
+                 events.push(event);
++                // Only the planned CLI validates the launch, init and frozen input.
++                // Legacy replay and ACP keep their existing delivery contracts.
++                if (
++                  step && session.carrier === 'cli' && !hasTerminalResult &&
++                  currentConversationId && initConversationId === currentConversationId &&
++                  event.conversationId === currentConversationId
++                ) yield* progress.step(event, step.call);
+               }
+             } finally {
+               turns.delete(input.sessionId);
+diff --git a/packages/agent-agy/src/agy-stream-json-parser.mjs b/packages/agent-agy/src/agy-stream-json-parser.mjs
+index 64b04f3..97535fa 100644
+--- a/packages/agent-agy/src/agy-stream-json-parser.mjs
++++ b/packages/agent-agy/src/agy-stream-json-parser.mjs
+@@ -266,7 +266,7 @@ function decideOutcome(result, deniedActions, anomalies, finalText) {
+   if (deniedActions.length > 0) return 'denied';
+   return finalText.trim() === '' ? 'empty' : 'ok';
+ }
+-function accumulateTurn(events) {
++export function createAgyStreamJsonTurn() {
+   const state = {
+     evidence: new AgyStepEvidence(),
+     toolCalls: new Map(),
+@@ -280,7 +280,7 @@ function accumulateTurn(events) {
+     lastStepIndex: null,
+     result: null,
+   };
+-  for (const event of events) {
++  function observe(event) {
+     if (event.kind === 'result') state.anomalies.push(...event.anomalies);
+     if (event.kind === 'unknown') {
+       state.unknownEvents.push(event.event);
+@@ -291,12 +291,20 @@ function accumulateTurn(events) {
+     } else if (event.kind === 'result') {
+       state.result = event;
+       state.conversationId ??= event.conversationId || null;
+-    } else if (event.kind === 'step') absorbStep(state, event);
++    } else if (event.kind === 'step') {
++      absorbStep(state, event);
++      // Live progress and terminal accounting must agree on step and MCP identity.
++      if (!state.anomalies.length) return { call: state.toolCalls.get(event.stepIndex) };
++    }
+   }
+-  return state;
++  return { observe, summarize: (policy) => summarizeTurn(state, policy) };
+ }
+ export function summarizeAgyStreamJsonTurn(events, terminalPolicyRejected) {
+-  const state = accumulateTurn(events);
++  const turn = createAgyStreamJsonTurn();
++  for (const event of events) turn.observe(event);
++  return turn.summarize(terminalPolicyRejected);
++}
++function summarizeTurn(state, terminalPolicyRejected) {
+   const {
+     result,
+     conversationId,
+diff --git a/packages/agent-agy/src/native-cli/agy-native-resources.ts b/packages/agent-agy/src/native-cli/agy-native-resources.ts
+new file mode 100644
+index 0000000..61828cb
+--- /dev/null
++++ b/packages/agent-agy/src/native-cli/agy-native-resources.ts
+@@ -0,0 +1,72 @@
++import { createHash } from 'node:crypto';
++import {
++  lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync,
++} from 'node:fs';
++import { basename, join, resolve } from 'node:path';
++
++type Resources = {
++  profileHome: string;
++  runHome: string;
++  scope: readonly unknown[];
++  links: Record<string, string>;
++  rulePaths: readonly string[];
++};
++
++// The CLI includes discovered paths verbatim in its system instruction. Keep
++// exactly these two resources stable, never the HOME, MCP settings or hooks.
++export function publishNativeResources({ profileHome, runHome, scope, links, rulePaths }: Resources) {
++  const config = join(runHome, '.gemini', 'config');
++  const parent = join(profileHome, '.gemini', 'config');
++
++  function publish(kind: 'skills' | 'rules', entries: [string, string][]) {
++    const manifest = join(config, `${kind}.json`);
++    if (!entries.length) {
++      writeFileSync(manifest, '{"entries":[]}', { flag: 'wx', mode: 0o600 });
++      return;
++    }
++    const key = createHash('sha256').update(JSON.stringify([scope, kind, entries])).digest('hex');
++    const destination = join(parent, `cat-cafe-${kind}-${key}`);
++    const stage = join(runHome, `staged-${kind}`);
++    if (kind === 'rules') {
++      // Manifests are additive. Remove this run's default discovery path even
++      // when reusing a published generation, so rules aren't loaded twice.
++      renameSync(join(config, 'rules'), stage);
++    }
++    if (!lstatSync(destination, { throwIfNoEntry: false })) {
++      if (kind === 'skills') {
++        mkdirSync(stage, { mode: 0o700 });
++        for (const [name, target] of entries) {
++          symlinkSync(target, join(stage, name), process.platform === 'win32' ? 'junction' : 'dir');
++        }
++      }
++      // The private run and profile share a filesystem. A concurrent publisher
++      // can win the rename; never mutate its files or acquire an account lock.
++      try {
++        renameSync(stage, destination);
++      } catch (error) {
++        if (!lstatSync(destination, { throwIfNoEntry: false })) throw error;
++      }
++    }
++    const dir = lstatSync(destination);
++    if (!dir.isDirectory() || !privateMode(dir.mode) || readdirSync(destination).length !== entries.length) {
++      throw new Error('Invalid native resource directory');
++    }
++    for (const [name, expected] of entries) {
++      const path = join(destination, name);
++      const stat = lstatSync(path);
++      const matches = kind === 'skills'
++        ? stat.isSymbolicLink() && resolve(destination, readlinkSync(path)) === expected
++        : stat.isFile() && stat.nlink === 1 && privateMode(stat.mode) && readFileSync(path, 'utf8') === expected;
++      if (!matches) throw new Error('Native resource changed outside the host');
++    }
++    writeFileSync(manifest, JSON.stringify({ entries: [{ path: destination }] }), { flag: 'wx', mode: 0o600 });
++  }
++
++  publish('skills', Object.keys(links).sort().map((name) => [name, links[name]]));
++  publish('rules', rulePaths.map((path) => [basename(path), readFileSync(path, 'utf8')]));
++}
++
++// Windows inherits the private ACL of the host-created run directory.
++function privateMode(mode: number): boolean {
++  return process.platform === 'win32' || (mode & 0o077) === 0;
++}
+diff --git a/packages/agent-agy/src/native-cli/agy-native-skills.ts b/packages/agent-agy/src/native-cli/agy-native-skills.ts
+index 7c11fa5..706090d 100644
+--- a/packages/agent-agy/src/native-cli/agy-native-skills.ts
++++ b/packages/agent-agy/src/native-cli/agy-native-skills.ts
+@@ -78,15 +78,14 @@ function publishSkillPointer(target: string, destination: string, previous: stri
+ }
+
+ /** Project/global mounted skills remain the authority; this is only AGY's profile-local view. */
+-export function materializeAgyNativeSkills(input: {
+-  profileHome: string;
++type SkillSources = {
+   workspace: string;
+   candidates: readonly string[];
+-  /** A run owns config/skills; the account data directory must not gain a run-specific alias. */
+-  canonicalOnly?: boolean;
+   /** Also mount safe workspace-local `.agents/skills` when `--add-dir workspace` is omitted. */
+   includeWorkspaceAgentsSkills?: boolean;
+-}): string[] {
++};
++
++export function resolveAgyNativeSkills(input: SkillSources) {
+   const links: Record<string, string> = {};
+   const readableRoots: string[] = [];
+   for (const candidate of input.candidates) {
+@@ -118,6 +117,14 @@ export function materializeAgyNativeSkills(input: {
+       }
+     }
+   }
++  return { links, readableRoots: [...new Set(readableRoots)] };
++}
++
++export function materializeAgyNativeSkills(input: SkillSources & {
++  profileHome: string;
++  canonicalOnly?: boolean;
++}): string[] {
++  const { links, readableRoots } = resolveAgyNativeSkills(input);
+   // CLI 1.3.5 migrates its documented legacy skills path into config/skills
+   // on first boot. Publish at that canonical location and retain only its alias.
+   const parent = join(input.profileHome, '.gemini', 'config');
+@@ -174,7 +181,7 @@ export function materializeAgyNativeSkills(input: {
+   } else writeFileSync(receiptPath, body, { mode: 0o600, flag: 'wx' });
+   publishSkillPointer(snapshot, destination, published, emptyBootstrap);
+   if (!input.canonicalOnly) publishSkillPointer(destination, legacy, publishedAlias, emptyLegacy);
+-  return [...new Set(readableRoots)];
++  return readableRoots;
+ }
+
+ /** Retire only the previous host-published alias before concurrent views are introduced. */
+diff --git a/packages/agent-agy/src/native-helper.mjs b/packages/agent-agy/src/native-helper.mjs
+index 2047c1b..98edcdb 100644
+--- a/packages/agent-agy/src/native-helper.mjs
++++ b/packages/agent-agy/src/native-helper.mjs
+@@ -11,7 +11,8 @@ import { prepareAgyNativeKeychain } from './native-cli/agy-native-keychain.ts';
+ import { buildAgyNativePolicy, discoverAdmittedWorkspaceCustomizations, preflightAgyNativeWorkspace } from './native-cli/agy-native-policy.ts';
+ import { createAgyNativeRunProfile } from './native-cli/agy-native-run-profile.ts';
+ import { materializeAgyNativeSettings } from './native-cli/agy-native-settings.ts';
+-import { materializeAgyNativeSkills, retireAgyNativeLegacySkillAlias } from './native-cli/agy-native-skills.ts';
++import { resolveAgyNativeSkills, retireAgyNativeLegacySkillAlias } from './native-cli/agy-native-skills.ts';
++import { publishNativeResources } from './native-cli/agy-native-resources.ts';
+ import {
+   escapePowerShellSingleQuotedLiteral,
+   windowsPowerShellPath,
+@@ -174,9 +175,13 @@ async function runTurn(input, profile) {
+     throw new Error('Antigravity workspace executable configuration is not admitted');
+   installGuard(autoApprove ? { ...input, approvalBridgeFile: undefined } : input, allowWrites);
+   writeMcpConfiguration(runHome, readOnly ? undefined : input.mcpConfiguration);
+-  const skillDirectories = materializeAgyNativeSkills({
+-    profileHome: runHome, workspace, candidates: input.skillMounts, canonicalOnly: true,
+-    includeWorkspaceAgentsSkills: defaultAgent,
++  const { links, readableRoots: skillDirectories } = resolveAgyNativeSkills({
++    workspace, candidates: input.skillMounts, includeWorkspaceAgentsSkills: defaultAgent,
++  });
++  publishNativeResources({
++    profileHome, runHome, links, rulePaths: agent.rulePaths,
++    scope: [role, workspace, readOnly, policy.permissionMode, fileAccount?.directory,
++      fileAccount?.accountRevision, fileAccount?.credentialVersion],
+   });
+   const cwd = realpathSync('.');
+   await writeRecord({
+diff --git a/packages/agent-agy/src/native-progress.mjs b/packages/agent-agy/src/native-progress.mjs
+new file mode 100644
+index 0000000..05bf1d0
+--- /dev/null
++++ b/packages/agent-agy/src/native-progress.mjs
+@@ -0,0 +1,58 @@
++import { agyMcpToolName } from './agy-stream-json-fields.mjs';
++
++// Presentation only. The complete stream and process exit still decide outcome and usage.
++export class AgyNativeProgress {
++  #started = new Set();
++  #finished = new Set();
++  #closedResponses = new Set();
++  #text = '';
++
++  *step(event, call) {
++    if (call) {
++      yield* this.tool(call);
++      return;
++    }
++    // Only public assistant text belongs in the chat. Never forward user/system
++    // messages, diagnostics, hidden reasoning or the raw stream envelope.
++    if (event.stepType !== 'agent_response' || this.#closedResponses.has(event.stepIndex)) return;
++    if (event.state !== 'ACTIVE' && event.state !== 'DONE') return;
++    if (event.state === 'DONE') this.#closedResponses.add(event.stepIndex);
++    if (event.textDelta) {
++      this.#text += event.textDelta;
++      yield { type: 'output', text: event.textDelta };
++    }
++  }
++
++  *tool(call, terminal = false) {
++    const callId = 'agy-step-' + call.stepIndex;
++    if (this.#finished.has(callId)) return;
++    const complete = call.state === 'DONE' || call.state === 'ERROR';
++    if (!this.#started.has(callId)) {
++      const mcpName = agyMcpToolName(call.toolName, call.parameters);
++      // The MCP wrapper can precede its identity. Never publish a placeholder ID.
++      if (!terminal && !complete && call.toolName === 'call_mcp_tool' && !mcpName) return;
++      const args = call.parameters.Arguments;
++      const input = mcpName && args && typeof args === 'object' && !Array.isArray(args)
++        ? args
++        : call.parameters;
++      this.#started.add(callId);
++      yield { type: 'tool_call', callId, name: mcpName ?? call.toolName.slice(0, 512), input };
++    }
++    if (!complete && !terminal) return;
++    this.#finished.add(callId);
++    const status = call.errorMessage || call.state === 'ERROR' ? 'error' : complete ? 'ok' : 'unknown';
++    const output = [call.output, call.errorMessage && !call.output?.includes(call.errorMessage) ? call.errorMessage : '']
++      .filter(Boolean)
++      .join('\n\n');
++    yield { type: 'tool_result', callId, status, ...(output ? { output: output.slice(0, 8192) } : {}) };
++  }
++
++  *finalText(snapshot) {
++    if (snapshot === this.#text) return;
++    if (snapshot.startsWith(this.#text)) {
++      yield { type: 'output', text: snapshot.slice(this.#text.length) };
++    } else {
++      yield { type: 'output', text: snapshot, textMode: 'replace' };
++    }
++  }
++}
+diff --git a/packages/agent-agy/test/native-progress.test.mjs b/packages/agent-agy/test/native-progress.test.mjs
+new file mode 100644
+index 0000000..b8d963a
+--- /dev/null
++++ b/packages/agent-agy/test/native-progress.test.mjs
+@@ -0,0 +1,91 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import plugin from '../src/adapter.mjs';
++
++const nativeSessionId = 'resume-fixture';
++const step = (step_index, step_type, state, extra) => ({
++  event: 'step_update',
++  step_update: { conversation_id: nativeSessionId, step_index, step_type, state, ...extra },
++});
++const text = (state, text_delta) => step(4, 'agent_response', state, { text_delta });
++const tool = (index, state, output) =>
++  step(index, 'tool', state, { tool_name: 'read_file', tool_info: { output } });
++const result = (response, status = 'SUCCESS') => ({
++  event: 'result', result: { conversation_id: nativeSessionId, status, response },
++});
++
++async function replay(frames, code = 0) {
++  const { actions } = plugin.create().start();
++  const session = { sessionId: 'host', instructions: 'fixture', resume: { nativeSessionId } };
++  let sent = 0;
++  const line = (record) => Buffer.from(JSON.stringify(record) + '\n');
++  const context = {
++    signal: AbortSignal.timeout(5000),
++    nativeRuntime: {
++      async prepare() { return { carrier: 'cli' }; },
++      async recordPreparedInput() {},
++      async openProcess({ planId }) {
++        const child = { stderr: [], exit: [{ code: 0, signal: null }], async terminate() {} };
++        if (planId === 'native-cli-open') {
++          return { ...child, stdout: [line({ event: 'binding', nativeSessionId })] };
++        }
++        assert.equal(planId, 'native-cli-turn');
++        return {
++          ...child,
++          stdout: (async function* () {
++            yield line({ event: 'launch_prepared', agentName: 'fixture', cwd: '/test', nativeInstructions: 'test' });
++            yield line({ event: 'init', conversation_id: nativeSessionId, init: { agent: 'fixture', cwd: '/test' } });
++            for (const frame of frames) { sent++; yield line(frame); }
++          })(),
++          exit: [{ code, signal: null }], async writeFrozenInput() {}, async endInput() {},
++        };
++      },
++    },
++  };
++  assert.equal((await actions.openSession(session, context)).ok, true);
++  const events = [];
++  for await (const message of actions.startTurn({ ...session, invocationId: 'turn', prompt: 'test' }, context)) {
++    events.push({ sent, ...message });
++  }
++  return events;
++}
++
++test('resumed CLI streams each verified response delta before accepting more input, without final echo', async () => {
++  const events = await replay([
++    step(0, 'user_input', 'DONE', { text_delta: 'user' }),
++    step(1, 'system_message', 'DONE', { text_delta: 'system' }),
++    step(2, 'error_message', 'DONE', { text_delta: 'diagnostic' }),
++    text('ACTIVE', '你'), text('DONE', '好'), text('DONE', '好'), result('你好'),
++  ]);
++  assert.deepEqual(events.filter(e => e.type === 'output'), [
++    { sent: 4, type: 'output', text: '你' }, { sent: 5, type: 'output', text: '好' },
++  ]);
++  assert.equal(events.at(-1).outcome, 'completed');
++});
++
++test('reconciles snapshots and never publishes a failed terminal response or late delta', async () => {
++  const output = async (...args) => (await replay(...args)).filter(e => e.type === 'output');
++  assert.deepEqual(await output([text('ACTIVE', 'A'), result('AB')]), [
++    { sent: 1, type: 'output', text: 'A' }, { sent: 2, type: 'output', text: 'B' },
++  ]);
++  assert.deepEqual(await output([text('ACTIVE', 'A'), result('B')]), [
++    { sent: 1, type: 'output', text: 'A' }, { sent: 2, type: 'output', text: 'B', textMode: 'replace' },
++  ]);
++  assert.deepEqual(await output([result('private', 'ERROR'), text('ACTIVE', 'late')]), []);
++  assert.deepEqual(await output([result('private')], 1), []);
++  assert.deepEqual(await output([result('one'), result('two')]), []);
++  await assert.rejects(replay([step(1, 'agent_response', 'ACTIVE', {
++    conversation_id: 'foreign', text_delta: 'wrong thread',
++  })]), /Unexpected Antigravity/);
++});
++
++test('interleaved tool results stay paired; pending calls settle once on exit', async () => {
++  const events = await replay([
++    tool(1, 'ACTIVE'), tool(1, 'ACTIVE'), tool(2, 'ACTIVE'), tool(2, 'DONE', 'ok'),
++    tool(1, 'ERROR', 'failed'), tool(2, 'DONE', 'ok'), tool(3, 'ACTIVE'), result('done'),
++  ]);
++  assert.deepEqual(events.filter(e => e.callId).map(e => [e.sent, e.callId, e.status ?? 'start']), [
++    [1, 'agy-step-1', 'start'], [3, 'agy-step-2', 'start'], [4, 'agy-step-2', 'ok'],
++    [5, 'agy-step-1', 'error'], [7, 'agy-step-3', 'start'], [8, 'agy-step-3', 'unknown'],
++  ]);
++});

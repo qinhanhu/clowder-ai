@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { catRegistry } from '@cat-cafe/shared';
 import { decideAgyNativeHookPayload } from '../../../../../scripts/agy-native-effect-guard.mjs';
@@ -57,7 +58,7 @@ async function prepareAccountCli(t, lines) {
   });
   assert.equal(binding.executionAccount?.accountRef, accountRef);
   assert.ok(binding.resolvedAccount?.agy);
-  return (id) =>
+  return (id, observe) =>
     Array.fromAsync(
       fixture.service('gemini').invoke('fixture', {
         hostSessionId: `fixture-session-${id}`,
@@ -70,8 +71,54 @@ async function prepareAccountCli(t, lines) {
         beforeProviderLaunch: async (prepared) => assert.ok(prepared.nativeInstructions.length),
         signal: t.signal,
       }),
+      async (message) => {
+        if (observe) await observe(message, join(fixture.root, 'agy-receipt.json'));
+        return message;
+      },
     );
 }
+
+test('managed AGY delivers public deltas and MCP progress before the CLI can send its result', async (t) => {
+  // The CLI cannot finish until the registered Host service sees all four events.
+  // A terminal replay would give the same transcript but cannot open this gate.
+  const invoke = await prepareAccountCli(t, [
+    'const conversation_id = "streaming-fixture";',
+    'send({ event: "init", conversation_id, init: { agent: arg("--agent"), cwd: process.cwd(), model: arg("--model"), permission_mode: "request-review" } });',
+    'await Array.fromAsync(process.stdin);',
+    'const step = (step_index, step_type, state, extra) => send({ event: "step_update", step_update: { conversation_id, step_index, step_type, state, ...extra } });',
+    'step(0, "user_input", "DONE", { text_delta: "never display" });',
+    'step(1, "agent_response", "ACTIVE", { text_delta: "正在" });',
+    'step(1, "agent_response", "DONE", { text_delta: "检查" });',
+    'const tool_name = "call_mcp_tool";',
+    'step(2, "tool", "ACTIVE", { tool_name });',
+    'step(2, "tool", "ACTIVE", { tool_name, tool_info: { parameters: { ServerName: "cat-cafe-collab", ToolName: "cat_cafe_list_threads", Arguments: { limit: 1 } } } });',
+    'for (let i = 0; i < 2; i++) step(2, "tool", "DONE", { tool_name, tool_info: { output: "listed" } });',
+    'const deadline = Date.now() + 3000;',
+    'while (!(await fs.stat(receipt).catch(() => false)) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15));',
+    'const received = await fs.stat(receipt).catch(() => false);',
+    'send({ event: "result", result: { conversation_id, status: "SUCCESS", response: received ? "检查完毕" : "late replay" } });',
+  ]);
+  const progress = [];
+  const messages = await invoke('streaming', async (message, receipt) => {
+    if (['text', 'tool_use', 'tool_result'].includes(message.type)) progress.push(message);
+    if (progress.length === 4 && message.type === 'tool_result') await writeFile(receipt, 'true');
+  });
+  assert.equal(messages.at(-1).providerOutcome, 'completed');
+  assert.equal(progress.at(-1)?.content, '检查完毕', 'progress was buffered until after the CLI result');
+  assert.deepEqual(
+    progress.map((m) => m.type),
+    ['text', 'text', 'tool_use', 'tool_result', 'text'],
+  );
+  assert.deepEqual(
+    progress.slice(0, 2).map((m) => m.content),
+    ['正在', '检查'],
+  );
+  assert.equal(progress[2].toolName, 'mcp:cat-cafe-collab/cat_cafe_list_threads');
+  assert.deepEqual(progress[2].toolInput, { limit: 1 });
+  assert.equal(progress[3].toolUseId, progress[2].toolUseId);
+  assert.equal(progress[3].content, 'listed');
+  assert.equal(progress[4].textMode, 'replace');
+});
 
 test(
   'managed CLI profiles can both launch before either sends init',
