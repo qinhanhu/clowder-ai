@@ -145,8 +145,9 @@ async function openOAuthSession(
   const liveScope = launch.mode === 'live' ? launch.scope : undefined;
   const nativeScope = launch.mode === 'ordinary' ? launch.scope : undefined;
   const identity = watcherScope?.account.mode === 'managed' ? context.nativeLaunch?.descriptor?.identity : undefined;
-  const binding = await codexV2OAuthBindings.open(scope.key, requested, {
+  const binding = await codexV2OAuthBindings.open(nativeScope?.historyKey ?? scope.key, requested, {
     signal,
+    legacyScope: nativeScope?.key,
     requireAccount: ordinary || Boolean(watcher),
     expectedAccount: identity
       ? createHash('sha256')

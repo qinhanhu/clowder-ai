@@ -85,27 +85,28 @@ export function captureOrdinaryCodexOptions(
   };
 }
 
-function ordinaryCodexScopeKey(
+export function ordinaryCodexScopeKeys(
   owner: { userId: string; threadId: string; catId: string },
   durableSessionId: string,
   projectRoot: string,
   cwd: string,
-  profileRevision: string,
+  profile: ReturnType<typeof captureCodexOrdinaryNativeProfile>,
 ) {
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        'ordinary-codex',
-        owner.userId,
-        owner.threadId,
-        owner.catId,
-        durableSessionId,
-        projectRoot,
-        cwd,
-        profileRevision,
-      ]),
-    )
-    .digest('hex');
+  const coordinates = [owner.userId, owner.threadId, owner.catId, durableSessionId, projectRoot, cwd];
+  const digest = (fields: string[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+  return {
+    // Keep the launch key byte-for-byte compatible with existing receipts and MCP checks.
+    key: digest(['ordinary-codex', ...coordinates, profile.revision]),
+    // Tool definitions can change independently of the native history and its OAuth owner.
+    historyKey: digest([
+      'ordinary-codex-history-v2',
+      ...coordinates,
+      profile.credentialHome,
+      profile.sqliteHome,
+      profile.stateRoot,
+      profile.provider,
+    ]),
+  };
 }
 
 /** Local preview only. A missing receipt permits Host context recovery, never authorizes a native UUID. */
@@ -129,8 +130,11 @@ export async function canRecoverOrdinaryCodexHistory(record: SessionRecord, bind
   const projectRoot = await realpath(binding.projectRoot);
   if (record.hostExecutionBoundary && !pathsEqual(record.hostExecutionBoundary.projectRoot, projectRoot)) return false;
   assertOrdinaryCodexPolicies(profile.credentialHome);
-  const key = ordinaryCodexScopeKey(record, record.id, projectRoot, cwd, profile.revision);
-  return !(await codexV2OAuthBindings.inspect(key, record.cliSessionId));
+  const { key, historyKey } = ordinaryCodexScopeKeys(record, record.id, projectRoot, cwd, profile);
+  return (
+    !(await codexV2OAuthBindings.inspect(historyKey, record.cliSessionId)) &&
+    !(await codexV2OAuthBindings.inspect(key, record.cliSessionId))
+  );
 }
 
 export async function readOrdinaryCodexScope(
@@ -162,15 +166,16 @@ export async function readOrdinaryCodexScope(
   if (profile.revision !== ordinary.profile.revision) rejected('ordinary Codex login or native MCP scope changed');
   assertOrdinaryCodexPolicies(profile.credentialHome);
   const projectRoot = await realpath(launch.projectRoot);
-  const key = ordinaryCodexScopeKey(
+  const { key, historyKey } = ordinaryCodexScopeKeys(
     { userId: job.execution.userId, threadId: job.execution.threadId, catId: launch.catId },
     launch.durableSessionId,
     projectRoot,
     cwd,
-    profile.revision,
+    profile,
   );
   return {
     key,
+    historyKey,
     cwd,
     ordinary,
     role,
