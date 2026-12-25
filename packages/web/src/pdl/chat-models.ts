@@ -136,6 +136,36 @@ function replySlot(
   return tip ? { tip: { tipId: tip.id, context: 'thinking', surface: 'pending_bubble' }, tipText: tip.body } : {};
 }
 
+/** A processing placeholder is live only while its own invocation is still running. */
+function isReplying(data: ChatData, message: ChatMessage) {
+  const lifecycle = message.lifecycle;
+  return (
+    !!message.isStreaming ||
+    (lifecycle?.kind === 'response' &&
+      lifecycle.status === 'processing' &&
+      !!data.activeRuns?.some(
+        (run) => run.responseMessageId === message.id && run.invocationId === lifecycle.invocationId,
+      ))
+  );
+}
+
+function executionDisclosure(data: ChatData, ui: ChatUiState, message: ChatMessage) {
+  const live = isReplying(data, message);
+  // A manual fold belongs to this run. Once it finishes, the history row has its own preference.
+  const run =
+    message.lifecycle?.kind === 'response'
+      ? message.lifecycle.invocationId
+      : (message.extra?.stream?.turnInvocationId ?? message.extra?.stream?.invocationId);
+  const key = live ? `live:${message.id}:${run ?? ''}` : message.id;
+  return { key, live, open: ui.execOpen[key] ?? (live || !!ui.recordExpanded) };
+}
+
+export function toggleExecutionRecord(data: ChatData, ui: ChatUiState, message: ChatMessage, force?: boolean) {
+  const { key, open } = executionDisclosure(data, ui, message);
+  ui.execOpen[key] = force ?? !open;
+}
+
+type ExecutionDisplay = { thinking: string | undefined; live: boolean };
 const executionViews = new WeakMap<
   ChatMessage,
   {
@@ -145,7 +175,7 @@ const executionViews = new WeakMap<
     events: ChatMessage['toolEvents'];
     thinking: string | undefined;
     subevents: ChatMessage['metadata'];
-    streaming: boolean | undefined;
+    live: boolean;
     value: ReturnType<typeof buildExecutionVM>;
   }
 >();
@@ -157,6 +187,7 @@ function executionVM(
   output: ReplyOutputProjection | undefined,
   stdout: string,
   threadId: string,
+  display: ExecutionDisplay,
 ) {
   const old = executionViews.get(message);
   if (
@@ -165,20 +196,20 @@ function executionVM(
     old.stdout === stdout &&
     old.threadId === threadId &&
     old.events === message.toolEvents &&
-    old.thinking === message.thinking &&
+    old.thinking === display.thinking &&
     old.subevents === message.metadata &&
-    old.streaming === message.isStreaming
+    old.live === display.live
   )
     return old.value;
-  const value = buildExecutionVM(message, output, stdout, threadId);
+  const value = buildExecutionVM(message, output, stdout, threadId, display);
   executionViews.set(message, {
     output,
     stdout,
     threadId,
     events: message.toolEvents,
-    thinking: message.thinking,
+    thinking: display.thinking,
     subevents: message.metadata,
-    streaming: message.isStreaming,
+    live: display.live,
     value,
   });
   return value;
@@ -188,6 +219,7 @@ function buildExecutionVM(
   output: ReplyOutputProjection | undefined,
   stdout: string,
   dataThreadId: string,
+  { thinking: summary, live }: ExecutionDisplay,
 ) {
   const events = message.toolEvents ?? [],
     seen = new Set<string>();
@@ -298,13 +330,13 @@ function buildExecutionVM(
       ...subagents(item.children),
     ]);
   const subs: Row[] = subagents(projectReplySubexecutions(message.metadata?.subexecutionEvents ?? []).roots);
-  if (!tools.length && !message.thinking && !subs.length) return null;
-  const thinking: Row[] = message.thinking
-    ? [{ key: message.id + '-thinking', kind: 'thinking', title: message.thinking, detail: message.thinking }]
+  if (!tools.length && !summary && !subs.length) return null;
+  const thinking: Row[] = summary
+    ? [{ key: message.id + '-thinking', kind: 'thinking', title: summary, detail: summary }]
     : [];
   return {
     id: `exec-${message.id}`,
-    live: !!message.isStreaming,
+    live,
     groups: [
       {
         key: 'thinking',
@@ -655,25 +687,19 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
           selected: selected.includes(member.id),
         };
       });
+  const showThinking = () => ui.disp?.[data.threadId]?.thinking !== false;
+  // Hidden summaries must not suppress an otherwise empty reply's lifecycle notice.
+  const visibleMessage = (message: ChatMessage) =>
+    message.thinking && !showThinking() ? { ...message, thinking: undefined } : message;
   // A plugin's reply carrier is the reply's typing row until the reply arrives; a result without content shows nothing.
   const sourceMessages = (timeline = messages()) =>
     timeline
       .filter((m) => !m.queuedEntryId && m.extra?.systemKind !== 'context_briefing')
-      .filter((m) => !(m.from?.kind === 'plugin' && m.extra?.targetResponseResult && !hasAssistantBody(m)))
+      .filter(
+        (m) => !(m.from?.kind === 'plugin' && m.extra?.targetResponseResult && !hasAssistantBody(visibleMessage(m))),
+      )
       .filter((m) => !pluginDeliveryReceipt(m) || isPluginReplying(m, timeline))
       .filter((m) => !viewCat() || m.type === 'user' || m.catId === viewCat());
-  /** Still replying: streaming, or the processing response the active run is writing (before its first output). */
-  const replying = (message: ChatMessage) => {
-    const lifecycle = message.lifecycle;
-    return (
-      !!message.isStreaming ||
-      (lifecycle?.kind === 'response' &&
-        lifecycle.status === 'processing' &&
-        !!data.activeRuns?.some(
-          (run) => run.responseMessageId === message.id && run.invocationId === lifecycle.invocationId,
-        ))
-    );
-  };
   const text = (message: ChatMessage) => {
     const verified = data.outputs?.[message.id],
       output = message.extra?.outputLayout && verified?.content === message.content ? verified.projection : undefined,
@@ -709,7 +735,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
                 : [],
           )
           .join('\n\n') ||
-        (replying(message) ? '' : projectEmptyResponseLifecycleNotice(message)?.label) ||
+        (isReplying(data, message) ? '' : projectEmptyResponseLifecycleNotice(visibleMessage(message))?.label) ||
         '';
     return { output, body, stdout, md };
   };
@@ -724,6 +750,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
   };
   // The stream's rows and how one row becomes an item: a list can build (and keep) each item on its own
   const streamParts = () => {
+    const thinkingEnabled = showThinking();
     const evidenceCards = related.evidenceCards,
       recallCounts = related.recallCounts,
       timeline = messages(),
@@ -741,9 +768,13 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
         message.type === 'assistant' && !message.isStreaming && !processing && !frame
           ? message.metadata?.usage
           : undefined;
-      const execution = executionVM(message, output, stdout, data.threadId);
+      const { live, open } = executionDisclosure(data, ui, message);
+      const execution = executionVM(message, output, stdout, data.threadId, {
+        live,
+        thinking: thinkingEnabled ? message.thinking : undefined,
+      });
       const toolCount = execution?.groups[2].items.filter((row) => row.kind === 'tool').length ?? 0;
-      const slot = replying(message)
+      const slot = live
         ? replySlot(
             message,
             data.live?.[data.threadId]?.[message.catId ?? ''],
@@ -798,7 +829,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
                             ? 'typing'
                             : message.type === 'system'
                               ? 'sys'
-                              : replying(message) && !body
+                              : live && !body
                                 ? 'typing'
                                 : 'cat',
         picking: ui.multi,
@@ -1015,11 +1046,11 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
           : null,
         meta: frame
           ? { kind: 'typing' }
-          : !tipOnly && (execution || replying(message) || recallCounts?.[message.id])
+          : !tipOnly && (execution || live || recallCounts?.[message.id])
             ? {
                 ...slot,
-                open: ui.execOpen[message.id] ?? !!ui.recordExpanded,
-                kind: replying(message) ? 'typing' : 'cat',
+                open,
+                kind: live ? 'typing' : 'cat',
                 toolCount,
                 totalTools: toolCount,
                 errors: execution?.groups[2].items.filter((row) => row.status === 'error').length ?? 0,
@@ -1111,6 +1142,7 @@ export function chatModels(data: ChatData, ui: ChatUiState, input?: ChatProjecti
           ui.multi,
           picked ? (wholeSelected(message, picked) ? true : 'mixed') : false,
           !!picked?.text,
+          thinkingEnabled ? message.thinking : undefined,
           ui.execOpen[message.id] ?? !!ui.recordExpanded,
           ui.speaking === message.id,
         ];

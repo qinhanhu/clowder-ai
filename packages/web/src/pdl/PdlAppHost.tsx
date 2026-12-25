@@ -112,7 +112,7 @@ import { invalidateSidebarProjection, refreshSidebarThreadSnapshot } from '@/uti
 import { invalidateThreadAttentionPreferences } from '@/utils/thread-attention-invalidation';
 import { composerInsertFromRecall, requestTrueRecall } from '@/utils/true-recall';
 import { getUserId } from '@/utils/userId';
-import { type ChatData, composerTrigger } from './chat-models';
+import { type ChatData, composerTrigger, toggleExecutionRecord } from './chat-models';
 import { type CloudRecoveryBinding, type CloudRecoveryTarget, cloudRecoveryTargets } from './cloud-models';
 import { readThreadExportAddress } from './export-route';
 import { submitInteractiveGroup } from './interactive-actions';
@@ -1840,7 +1840,7 @@ function ChatBinding({
         await reconcileThreadWithServer(threadId, () => false, 'PdlRefresh');
         return;
       case 'cafeExecOpen':
-        ui.current.execOpen[args.mid] = !(ui.current.execOpen[args.mid] ?? ui.current.recordExpanded);
+        if (message) toggleExecutionRecord(current.current, ui.current, message);
         return;
       case 'cafePick': {
         if (!message || message.extra?.recall) return;
@@ -2301,7 +2301,7 @@ function ChatBinding({
           );
         const mid = expected?.responseMessageId ?? message?.id;
         if (!mid) return 'unavailable';
-        ui.current.execOpen[mid] = true;
+        if (message) toggleExecutionRecord(current.current, ui.current, message, true);
         await action('jump', { thread: execution.threadId, mid });
         return 'opened';
       }

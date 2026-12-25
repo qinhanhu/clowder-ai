@@ -4750,6 +4750,47 @@ describe('unmodified runtime and project chat bindings', () => {
       dom.window.close();
     }
   });
+  it('persists the thread thinking switch and hides summaries without hiding tools', async () => {
+    const { dom, w, ui, errors } = await boot(
+      undefined,
+      (data) => {
+        data.messages[1].thinking = 'Public summary';
+        data.messages[1].toolEvents = [
+          { id: 'read', type: 'tool_use', toolName: 'read_sample', label: 'Read sample', timestamp: 1 },
+        ];
+      },
+      undefined,
+      { memberSettings: { cats: [] } },
+      undefined,
+      { sys: { record: 'expanded' } },
+    );
+    try {
+      const settings = async () => {
+        await w.eval("A.threadSettings({id:'pdl-test'})");
+        await w.__settled();
+        return w.document.querySelector('[data-path="cs.disp.{t}.{k}"][data-k="thinking"]');
+      };
+      expect(w.document.body.textContent).toContain('Public summary');
+      const toggle = await settings();
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+      toggle.click();
+      await w.__settled();
+      expect(JSON.parse(w.localStorage.getItem('clowder-proto3:thread-display:pdl-test'))).toEqual({ thinking: false });
+      ui.modal = null;
+      w.clowderChat.update();
+      await w.__settled();
+      expect(w.document.body.textContent).toContain('read_sample');
+      expect(w.document.body.textContent).not.toContain('Public summary');
+      const reopened = await settings();
+      expect(reopened.getAttribute('aria-checked')).toBe('false');
+      reopened.click();
+      await w.__settled();
+      expect(w.document.body.textContent).toContain('Public summary');
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      dom.window.close();
+    }
+  });
   it('keeps general UI choices local and sends the busy policy to its real owner', async () => {
     const { dom, w, action, ui, errors } = await boot(
       undefined,
