@@ -120,6 +120,7 @@ test(
     await writeFile(program, 'synthetic macos node_repl bytes');
 
     let codesignCalls = 0;
+    let build = '48034';
     let mode:
       | 'valid'
       | 'app-verify-fail'
@@ -138,6 +139,10 @@ test(
       },
       {
         [promisify.custom]: async (file: string, args: readonly string[]) => {
+          if (file === '/usr/bin/plutil') {
+            assert.deepEqual(args, ['-extract', 'CFBundleVersion', 'raw', join(appRoot, 'Contents', 'Info.plist')]);
+            return { stdout: build, stderr: '' };
+          }
           assert.equal(file, '/usr/bin/codesign');
           codesignCalls++;
           const target = args[args.length - 1];
@@ -201,6 +206,10 @@ test(
     assert.equal(verified.binaryDigest, sha('synthetic macos node_repl bytes'));
     assert.equal(await verified.isCurrent(), true);
     assert.equal(codesignCalls, 8);
+    assert.equal(verified.build, 48034);
+    build = '48035';
+    assert.equal(await verified.isCurrent(), false);
+    build = '48034';
     mode = 'app-verify-fail';
     assert.equal(await verified.isCurrent(), false, 'the signature can change without a helper file change');
     mode = 'valid';
@@ -297,6 +306,12 @@ test(
         join(packageRoot, 'src/app-server/node-repl-helper.mjs'),
       );
     const granted = await admit(env);
+    assert.ok(granted.signedUpdate?.build);
+    const before = await admit({ ...env, BROWSER_USE_CODEX_APP_VERSION: '26.1.10' });
+    const after = await admit({ ...env, BROWSER_USE_CODEX_APP_VERSION: '26.2.20' });
+    assert.equal(before.signedUpdate?.policy, after.signedUpdate?.policy);
+    assert.notEqual(before.fingerprint, after.fingerprint);
+    assert.notEqual((await admit({ ...env, CODEX_HOME: 'other' })).signedUpdate?.policy, granted.signedUpdate.policy);
     assert.equal(await granted.isCurrent(source), true);
     const workerEnv = { ...granted.env };
     const nativeMcp = { legacy: true, definitions: [{ name: 'node_repl', verifiedDesktopNodeRepl: true }] };
@@ -455,6 +470,66 @@ test('the exact owner card gates legacy Node REPL and rejects a changed frozen v
   await requireLegacyNodeReplConsent(initial);
   await requireLegacyNodeReplConsent(differentWorktree);
   assert.equal(count, 3);
+});
+
+test('signed upgrades preserve an explicit policy grant, never widen old receipts or skip launch checks', async (t) => {
+  const root = makePrivateAgentTestDirectory('signed-repl-consent-');
+  const prior = process.env.CAT_CAFE_DATA_DIR;
+  process.env.CAT_CAFE_DATA_DIR = root;
+  t.after(async () => {
+    if (prior === undefined) delete process.env.CAT_CAFE_DATA_DIR;
+    else process.env.CAT_CAFE_DATA_DIR = prior;
+    await rm(root, { recursive: true, force: true });
+  });
+  let prompts = 0;
+  let checks = 0;
+  const base = {
+    owner: { userId: 'owner', catId: 'codex', invocationId: 'turn', threadId: 'thread' },
+    projectRoot: root,
+    cwd: root,
+    profileRevision: sha('profile'),
+    fingerprint: sha('legacy'),
+    binaryDigest: sha('helper'),
+    signal: t.signal,
+    async assertCurrent() {
+      checks++;
+    },
+    port: {
+      async request() {
+        prompts++;
+        return { kind: 'decision', decisionId: 'retain' } as const;
+      },
+    },
+  };
+  const signed = (build: number, policy = 'same') => ({
+    ...base,
+    signedUpdate: { build, policy: sha(policy) },
+    fingerprint: sha('launch-' + build + policy),
+  });
+  const consent = requireLegacyNodeReplConsent;
+  await consent(base);
+  await consent({ ...signed(1), fingerprint: base.fingerprint });
+  assert.equal(prompts, 1);
+  await consent(signed(2));
+  assert.equal(prompts, 2, 'legacy mismatch requires one explicit grant');
+  await consent({ ...signed(3), port: undefined, profileRevision: sha('new desktop version') });
+  await consent(signed(3));
+  assert.equal(checks, 5);
+  assert.equal(prompts, 2);
+  await assert.rejects(consent({ ...signed(4), assertCurrent: async () => assert.fail('changed') }), /changed/);
+  await consent({ ...signed(3), port: undefined });
+  await consent({ ...signed(3), fingerprint: sha('same build, different binary') });
+  await consent(signed(2));
+  await consent(signed(4, 'different trusted services'));
+  await consent({ ...signed(4), cwd: join(root, 'other') });
+  assert.equal(prompts, 6);
+  const declined = {
+    ...signed(5, 'denied'),
+    port: { request: async () => ({ kind: 'decision', decisionId: 'decline' }) as const },
+  };
+  await assert.rejects(consent(declined), /owner rejected/);
+  await assert.rejects(consent(signed(6, 'denied')), /changed or rejected/);
+  assert.equal(prompts, 6);
 });
 
 test('external HTTPS MCP consent card binds owner, URLs, and worktree and rejects tampered or declined sets', async (t) => {

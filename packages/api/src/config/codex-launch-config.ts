@@ -15,6 +15,22 @@ import { codexProjectConfigDirectories } from './codex-project-config-projection
 export function codexConfigRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
+
+// Only version metadata may differ across signed upgrades. Keep all paths, tools and trusted services verbatim.
+export function replConsentEnvironment(env: Record<string, unknown>) {
+  const version = env.BROWSER_USE_CODEX_APP_VERSION;
+  return typeof version === 'string' && /^\d+(?:\.\d+){1,3}$/.test(version)
+    ? { ...env, BROWSER_USE_CODEX_APP_VERSION: null }
+    : env;
+}
+
+function replConsentDigest(servers: Record<string, unknown>) {
+  const repl = codexConfigRecord(servers.node_repl);
+  const env = codexConfigRecord(repl.env);
+  const normalized = replConsentEnvironment(env);
+  const scope = normalized === env ? servers : { ...servers, node_repl: { ...repl, env: normalized } };
+  return createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+}
 function merge(base: Record<string, unknown>, overlay: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = Object.assign(Object.create(null), base);
   for (const [key, value] of Object.entries(overlay)) {
@@ -189,6 +205,7 @@ export function readCodexLaunchProjection(
   requirements: Record<string, unknown>;
   hasConfiguredMcp: boolean;
   nativeMcpDefinitionDigest: string;
+  replConsentDigest: string;
   nativeMcpServerNames: readonly string[];
   nativeMcpDefinitions: readonly (NativeExternalHttpDefinition & {
     digest: string;
@@ -316,6 +333,7 @@ export function readCodexLaunchProjection(
     requirements,
     hasConfiguredMcp: hasConfiguredMcp || Object.keys(codexConfigRecord(rawRequirements.mcp_servers)).length > 0,
     nativeMcpDefinitionDigest: createHash('sha256').update(JSON.stringify(effectiveNativeMcp)).digest('hex'),
+    replConsentDigest: replConsentDigest(effectiveNativeMcp),
     nativeMcpServerNames: Object.keys(effectiveNativeMcp),
     nativeMcpDefinitions: Object.entries(effectiveNativeMcp).map(([name, value]) => {
       const server = codexConfigRecord(value);

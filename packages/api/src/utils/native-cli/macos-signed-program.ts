@@ -98,6 +98,17 @@ async function runCodesign(args: readonly string[], timeoutMs: number): Promise<
   return `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
 }
 
+// CFBundleVersion belongs to the signed bundle. Never infer upgrade direction from an MCP environment variable.
+async function signedBuild(appRoot: string) {
+  const plist = join(appRoot, 'Contents', 'Info.plist');
+  const result = await promisify(execFile)('/usr/bin/plutil', ['-extract', 'CFBundleVersion', 'raw', plist], {
+    encoding: 'utf8',
+    timeout: 5000,
+  }).catch(() => undefined);
+  const value = result?.stdout.trim();
+  return value && /^[1-9]\d{0,14}$/.test(value) ? Number(value) : undefined;
+}
+
 async function verifiedSnapshot(command: string, program: MacSignedAppProgram) {
   if (
     !/^[A-Z0-9]{10}$/.test(program.teamId) ||
@@ -140,6 +151,7 @@ async function verifiedSnapshot(command: string, program: MacSignedAppProgram) {
   )
     return;
 
+  const build = await signedBuild(physical.appRoot);
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(physical.executable)) hash.update(chunk);
   const after = await physicalMacAppProgram(command, program);
@@ -156,7 +168,7 @@ async function verifiedSnapshot(command: string, program: MacSignedAppProgram) {
   )
     return;
 
-  return { binaryDigest: hash.digest('hex'), stamp, appStamp };
+  return { binaryDigest: hash.digest('hex'), stamp, appStamp, build };
 }
 
 export async function verifyMacSignedAppProgram(command: string, program: MacSignedAppProgram) {
@@ -164,12 +176,14 @@ export async function verifyMacSignedAppProgram(command: string, program: MacSig
   if (!initial) return;
   return {
     command,
+    build: initial.build,
     binaryDigest: initial.binaryDigest,
     async isCurrent() {
       // The bundle's signature can change while the helper's stat fields stay identical.
       const current = await verifiedSnapshot(command, program).catch(() => undefined);
       if (!current) return false;
       return (
+        initial.build === current.build &&
         initial.binaryDigest === current.binaryDigest &&
         initial.stamp.ino === current.stamp.ino &&
         initial.stamp.dev === current.stamp.dev &&

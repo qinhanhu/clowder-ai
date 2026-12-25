@@ -2,7 +2,7 @@ import type { AdmittedExternalHttpServer } from '../../config/codex-external-htt
 import { requireStoredNativeConsent } from './stored-native-consent.js';
 
 export function requireExternalHttpMcpConsent(
-  input: Omit<Parameters<typeof requireStoredNativeConsent>[0], 'directory' | 'prompt'> & {
+  input: Omit<Parameters<typeof requireStoredNativeConsent>[0], 'directory' | 'prompt' | 'signedUpdate'> & {
     servers: readonly AdmittedExternalHttpServer[];
   },
 ) {
@@ -13,6 +13,7 @@ export function requireExternalHttpMcpConsent(
 
   return requireStoredNativeConsent({
     ...rest,
+    signedUpdate: undefined,
     directory: 'codex-v2-external-http-mcp-consents',
     prompt: {
       provider: {

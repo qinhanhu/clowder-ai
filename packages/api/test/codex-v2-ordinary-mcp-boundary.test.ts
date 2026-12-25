@@ -49,21 +49,29 @@ test('allows official WindowsApps Codex Desktop node_repl across rotated pipe GU
     );
 
     for (const macApp of ['ChatGPT.app', 'Codex.app']) {
-      writeFileSync(
-        join(codexDir, 'config.toml'),
-        [
-          '[mcp_servers.node_repl]',
-          'args = []',
-          `command = '/Applications/${macApp}/Contents/Resources/cua_node/bin/node_repl'`,
-          'startup_timeout_sec = 120',
-          '[mcp_servers.node_repl.env]',
-          "CODEX_HOME = '/Users/example/.codex'",
-        ].join('\n'),
-        'utf8',
-      );
-      const macProjection = readCodexLaunchProjection(codexDir, root, [], { nativeHome: home });
+      const withVersion = (version: string, services = 'browser') => {
+        writeFileSync(
+          join(codexDir, 'config.toml'),
+          [
+            '[mcp_servers.node_repl]',
+            'args = []',
+            `command = '/Applications/${macApp}/Contents/Resources/cua_node/bin/node_repl'`,
+            'startup_timeout_sec = 120',
+            '[mcp_servers.node_repl.env]',
+            "CODEX_HOME = '/Users/example/.codex'",
+            `BROWSER_USE_CODEX_APP_VERSION = "${version}"`,
+            `NODE_REPL_TRUSTED_SERVICES = "${services}"`,
+          ].join('\n'),
+        );
+        return readCodexLaunchProjection(codexDir, root, [], { nativeHome: home });
+      };
+      const older = withVersion('26.1.1');
+      const newer = withVersion('26.1.2');
+      assert.notEqual(older.nativeMcpDefinitionDigest, newer.nativeMcpDefinitionDigest);
+      assert.equal(older.replConsentDigest, newer.replConsentDigest);
+      assert.notEqual(older.replConsentDigest, withVersion('26.1.2', 'other').replConsentDigest);
       assert.equal(
-        macProjection.nativeMcpDefinitions.find((item) => item.name === 'node_repl')?.verifiedDesktopNodeRepl,
+        newer.nativeMcpDefinitions.find((item) => item.name === 'node_repl')?.verifiedDesktopNodeRepl,
         true,
         `expected verifiedDesktopNodeRepl for ${macApp}`,
       );

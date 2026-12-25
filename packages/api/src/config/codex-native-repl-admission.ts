@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { McpServerDescriptor } from '@cat-cafe/shared';
 import { verifyMacSignedAppProgram } from '../utils/native-cli/macos-signed-program.js';
 import { verifyWindowsStoreProgram } from '../utils/native-cli/windows-store-program.js';
+import { replConsentEnvironment } from './codex-launch-config.js';
 
 const desktopProgram = {
   packageName: 'OpenAI.Codex',
@@ -93,9 +94,20 @@ export async function admitCodexNativeRepl(
     return [slots[name]];
   });
   const { command, binaryDigest } = program;
+  const consentEnv = replConsentEnvironment(normalized);
+  const signedUpdate =
+    mac && 'build' in program && typeof program.build === 'number'
+      ? {
+          build: program.build,
+          policy: createHash('sha256')
+            .update(JSON.stringify([macDesktopProgram, command, names.map((name) => [name, consentEnv[name]])]))
+            .digest('hex'),
+        }
+      : undefined;
   const captured = JSON.stringify(server);
   return {
     recipe: { command, cwd, helper, slots },
+    signedUpdate,
     env,
     secretEnvironment,
     fingerprint: createHash('sha256')

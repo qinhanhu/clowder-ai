@@ -246,12 +246,14 @@ export async function planOrdinaryCodexProcess(
     }
     const currentRole = ordinaryCodexRole(catId);
     if (!currentRole || currentRole.mcpSupport === false) rejected('ordinary Codex MCP role is no longer active');
-    if (externalHttpGrant) {
+    if (externalHttpGrant || legacyProjection?.signedUpdate) {
       const currentProjection = readCodexLaunchProjection(profile.credentialHome, cwd, [], {
         nativeHome: inherited.HOME,
       });
+      if (profile.nativeMcpDefinitionDigest !== currentProjection.nativeMcpDefinitionDigest)
+        rejected('the native MCP configuration changed before launch');
       if (
-        profile.nativeMcpDefinitionDigest !== currentProjection.nativeMcpDefinitionDigest ||
+        externalHttpGrant &&
         !externalHttpGrant.isCurrent(
           current.servers.filter((server) => !(server.enabled && server.name === 'node_repl')),
           currentProjection.nativeMcpDefinitions,
@@ -283,6 +285,22 @@ export async function planOrdinaryCodexProcess(
         profileRevision: profile.revision,
         fingerprint: legacyProjection.fingerprint,
         binaryDigest: legacyProjection.binaryDigest,
+        signedUpdate: legacyProjection.signedUpdate && {
+          build: legacyProjection.signedUpdate.build,
+          policy: createHash('sha256')
+            .update(
+              JSON.stringify([
+                profile.credentialHome,
+                profile.sqliteHome,
+                profile.stateRoot,
+                profile.provider,
+                nativePolicy,
+                projection.replConsentDigest,
+                legacyProjection.signedUpdate.policy,
+              ]),
+            )
+            .digest('hex'),
+        },
         port: interactionPort,
         signal,
         assertCurrent: assertLegacyCurrent,
